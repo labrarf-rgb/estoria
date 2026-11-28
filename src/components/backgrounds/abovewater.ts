@@ -226,7 +226,7 @@ export function createAboveWater(palette: AboveWaterPalette, opts: AboveWaterOpt
   let raw: Uint8Array[] | null = null;
   const tiles: (HTMLCanvasElement | null)[] = [];
   let readyAt = -1; // scene time the net first drew, for the fade-in
-  let shownStill = false; // a still frame showed the net (reduced motion), so there's nothing to fade in
+  let shownStill = false; // a still or paused frame showed the net, so there's nothing to fade in
   let sunP = 0.5;
   let lastClock = -Infinity;
   let invalidate: (() => void) | null = null;
@@ -305,7 +305,8 @@ export function createAboveWater(palette: AboveWaterPalette, opts: AboveWaterOpt
     },
 
     paintFrame(ctx, size, t, dt, still) {
-      // `still`: a real still frame (reduced motion), not the repaint after a resize, which also has dt 0.
+      // `still`: a still frame (reduced motion) or a repaint while paused behind a dialog, not the repaint
+      // after a running resize, which also has dt 0.
       if (palette.light === "sun" && (dt <= 0 || t - lastClock >= CLOCK_EVERY || t < lastClock)) {
         sunP = sunProgressAt(now());
         lastClock = t;

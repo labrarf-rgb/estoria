@@ -242,7 +242,7 @@ body {
  * at the worst stop of Above water's teal sky, against 2.77 at 40%).
  */
 :root[data-scene]:has([data-scrim="center"]:not([data-covered])) [data-scrim][data-under],
-:root[data-scene]:has([data-scrim="center"]:not([data-covered])):not(:has([data-scrim][data-covered])) .scene-hide-under-modal:not(.contents):not(:has([data-scrim]:not([data-covered]))),
+:root[data-scene]:has([data-scrim="center"]:not([data-covered])):not(:has([data-scrim][data-covered])) .scene-hide-under-modal:not(.contents),
 :root[data-scene]:has([data-scrim="center"]:not([data-covered])):not(:has([data-scrim][data-covered])) .scene-hide-under-modal.contents > * {
   visibility: visible;
 }

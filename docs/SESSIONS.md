@@ -6910,3 +6910,33 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
   changing while it is open and moves again after; a chapter alone keeps the
   scene running with the board hidden; Plain still dims and blurs 2px with
   solid frames. Not committed.
+
+### 2026-11-28 — Blur behind small dialogs: review fixes (branch `claude/blur-review-fixes`)
+
+- **Independent review** of 64e489d (a fresh reviewer given only the diff, the
+  intent and the rules): no high-severity bugs; three findings, all real.
+- **Above water frozen without its net (medium):** a scene that starts while
+  a small dialog is open (Welcome or Recovery on first load; a scene, theme
+  or Shuffle change behind a confirm) paints its first frame before Above
+  water's net has loaded, and the engine's repaint for late content only
+  fired in reduced motion, so the paused frame stayed bare water. Even a
+  repaint would have drawn the net at alpha 0, starting its fade-in. Now a
+  repaint while paused (late content, a resize, a motion-setting change) is
+  drawn at the current time with `still` true, so the net shows at full
+  strength and resuming does not fade it in again.
+- **Footer hidden behind its own dialogs (low):** the sync conflict and Drive
+  link dialogs render inside the Footer, and a leftover exclusion from the
+  lab kept a hidden region containing the top dialog hidden. Removed: the
+  footer bar shows, blurred, like the rest of the app.
+- **Reduced motion turned off while paused (cosmetic):** the still-mode frame
+  (drawn at a fixed time) stayed until the dialog closed; it is now swapped
+  for one at the current time.
+- **Noted, not changed:** large centred modals (Export, Projects, Pace,
+  Templates and others) use the same centred backdrop, so they also pause
+  the scene and show the layer behind, blurred. That follows the rule as
+  defined (a centred layer on top).
+- **Verified:** typecheck, `npm test` 466 (3 new in `engine.test.ts`), build;
+  in the in-app browser, a backdrop inside the footer leaves the footer and
+  toolbar visible and blurred, and Above water started behind a confirm
+  draws its net on the paused frame (about 18% of the canvas, 19% running).
+  Not committed.

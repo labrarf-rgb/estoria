@@ -41,8 +41,12 @@ export interface SceneRenderer {
   /**
    * Painted every tick on a cleared live layer. `t` is seconds since start,
    * `dt` seconds since the last tick (0 for a still frame, and for the repaint
-   * right after a resize). `still` tells those two apart: true only for a
-   * still frame (reduced motion, or the `still` option).
+   * right after a resize). `still` tells those two apart: true for a frame
+   * that motion will not follow right away, so anything that animates in
+   * (a fade) should show at full strength: a still frame (reduced motion, or
+   * the `still` option, drawn at a fixed time), or a repaint while the scene
+   * is paused behind a small dialog (drawn at the current time, so the image
+   * doesn't jump, and resuming carries on from it).
    */
   paintFrame(ctx: CanvasRenderingContext2D, size: Size, t: number, dt: number, still: boolean): void;
 }
@@ -158,7 +162,10 @@ export function runScene(
     const t0 = performance.now();
     lctx!.clearRect(0, 0, size.w, size.h);
     const isStill = still();
-    renderer.paintFrame(lctx!, size, isStill ? STILL_T : t, dt, isStill);
+    // Paused (pace 0): a repaint (late content, a resize, a motion-setting
+    // change) holds the current time and is treated as still.
+    const held = !isStill && paceFps <= 0;
+    renderer.paintFrame(lctx!, size, isStill ? STILL_T : t, dt, isStill || held);
     stats.paintMs += performance.now() - t0;
     stats.frames++;
   }
@@ -209,6 +216,9 @@ export function runScene(
 
   function onMotionChange(): void {
     halt();
+    // Paused with reduced motion just turned off: replace the still-mode frame
+    // (drawn at a fixed time) with one at the current time, as resuming will.
+    if (paceFps <= 0 && !still() && !document.hidden) paint(0);
     start();
   }
 
@@ -232,8 +242,10 @@ export function runScene(
   fit();
   paint(0);
   start();
+  // Late content (Above water's net arrives after the first frame): a running
+  // loop picks it up on its next tick; a still or paused frame is repainted now.
   renderer.attach?.(() => {
-    if (!stopped && !document.hidden && still()) paint(0);
+    if (!stopped && !document.hidden && (still() || paceFps <= 0)) paint(0);
   });
   window.addEventListener("resize", onResize);
   document.addEventListener("visibilitychange", onVisibility);

@@ -289,6 +289,66 @@ describe("runScene", () => {
     expect(rafs.size).toBe(1);
   });
 
+  it("repaints late content while paused, at the current time, as a held frame", () => {
+    const calls: { t: number; still: boolean }[] = [];
+    let invalidate: (() => void) | undefined;
+    const r = renderer({
+      attach: (fn) => {
+        invalidate = fn;
+      },
+      paintFrame: (_c, _s, t, _dt, still) => {
+        calls.push({ t, still });
+      },
+    });
+    runScene(fakeCanvas(), fakeCanvas(), r);
+    fire(34);
+    fire(68);
+    const tNow = calls[calls.length - 1]!.t;
+    setScenePace(0);
+    const n = calls.length;
+    invalidate!(); // e.g. Above water's net finished loading
+    expect(calls.length).toBe(n + 1);
+    expect(calls[n]).toEqual({ t: tNow, still: true }); // current time (no jump), shown at full strength
+  });
+
+  it("repaints a resize while paused at the current time, as a held frame", () => {
+    const calls: { t: number; still: boolean }[] = [];
+    const r = renderer({
+      paintFrame: (_c, _s, t, _dt, still) => {
+        calls.push({ t, still });
+      },
+    });
+    runScene(fakeCanvas(), fakeCanvas(), r);
+    fire(34);
+    const tNow = calls[calls.length - 1]!.t;
+    setScenePace(0);
+    win.dispatchEvent(new Event("resize"));
+    expect(calls[calls.length - 1]).toEqual({ t: tNow, still: true });
+    expect(rafs.size).toBe(0); // still paused
+  });
+
+  it("swaps a still-mode frame for one at the current time when reduced motion turns off while paused", () => {
+    const calls: { t: number; still: boolean }[] = [];
+    const r = renderer({
+      paintFrame: (_c, _s, t, _dt, still) => {
+        calls.push({ t, still });
+      },
+    });
+    runScene(fakeCanvas(), fakeCanvas(), r);
+    fire(34);
+    const tNow = calls[calls.length - 1]!.t;
+    setScenePace(0);
+    const motion = queries.find((q) => q.media.includes("reduce"))!;
+    motion.matches = true;
+    motion.listeners.forEach((fn) => fn());
+    expect(calls[calls.length - 1]!.still).toBe(true);
+    expect(calls[calls.length - 1]!.t).not.toBe(tNow); // the fixed still-frame time
+    motion.matches = false;
+    motion.listeners.forEach((fn) => fn());
+    expect(calls[calls.length - 1]).toEqual({ t: tNow, still: true });
+    expect(rafs.size).toBe(0); // still paused until the dialog closes
+  });
+
   it("does nothing without a canvas context", () => {
     const r = renderer();
     const runner = runScene(fakeCanvas(false), fakeCanvas(false), r);
