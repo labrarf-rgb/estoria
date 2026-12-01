@@ -23,17 +23,17 @@ const STEPS: Record<Browser, string[]> = {
   chromium: [
     "Open the ⋮ menu at the top right of the browser",
     "Choose Cast, save and share → Install page as app",
-    "Confirm — Estoria opens in its own window",
+    "Confirm, and Estoria opens in its own window",
   ],
   safari: [
     "Open the File menu in Safari",
     "Choose Add to Dock…",
-    "Confirm — Estoria gets its own Dock icon and window",
+    "Confirm, and Estoria gets its own Dock icon and window",
   ],
   "ios-safari": [
     "Tap the Share button at the bottom of Safari",
     "Scroll down and tap Add to Home Screen",
-    "Tap Add — Estoria appears with the other apps",
+    "Tap Add, and Estoria appears with the other apps",
   ],
   firefox: [
     "Firefox on the desktop can't install web apps yet",
@@ -42,7 +42,7 @@ const STEPS: Record<Browser, string[]> = {
   ],
   other: [
     "Look for Install, Add to Home Screen, or Add to Dock in the browser's menu",
-    "Not every browser can do this — Chrome, Edge and Safari can",
+    "Not every browser can do this. Chrome, Edge and Safari can",
   ],
 };
 
@@ -84,9 +84,9 @@ export function InstallModal() {
           </div>
 
           <ul className="mt-[14px] space-y-[6px] text-[12.5px] leading-[1.5] text-soft">
-            <li>· Opens in a plain window — no tabs, no address bar</li>
+            <li>· Opens in a plain window: no tabs, no address bar</li>
             <li>· Works with no connection once it has loaded once</li>
-            <li>· Same projects, same browser storage — nothing moves or is copied</li>
+            <li>· Same projects, same browser storage. Nothing moves or is copied</li>
           </ul>
 
           {framed ? (

@@ -6,7 +6,7 @@ import { isBackupPickerSupported } from "@/lib/backup";
 import { activeTarget, driveAvailableHere } from "@/lib/syncTarget";
 import { driveAuth } from "@/lib/driveAuth";
 import { openDriveChooser } from "@/lib/driveSession";
-import { isStandalone } from "@/lib/install";
+import { useOfferInstall } from "@/lib/install";
 import { canCollapse, countParts, formLabel, isPiece } from "@/lib/piece";
 import { canMakeAnthology, isAnthology } from "@/lib/anthology";
 import { FULL, fitToolbar, sameFit, type Fit, type FoldKey } from "@/lib/toolbarFit";
@@ -73,9 +73,11 @@ export function Toolbar() {
   const moreBtnRef = useRef<HTMLButtonElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
-  // Install is offered until Estoria runs in its own window; until then the
-  // Settings button carries a dot so the offer isn't buried in a menu.
-  const offerInstall = !isStandalone();
+  // Install is offered until Estoria is installed; until then the Settings
+  // button carries a dot so the offer isn't buried in a menu. A hook, not a
+  // one-off read: at a cold launch the app window can report its display mode
+  // only after the first render.
+  const offerInstall = useOfferInstall();
 
   /**
    * How the bar fits the window (`lib/toolbarFit.ts`): word labels, icons,
