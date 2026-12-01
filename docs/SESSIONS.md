@@ -6940,3 +6940,26 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
   toolbar visible and blurred, and Above water started behind a confirm
   draws its net on the paused frame (about 18% of the canvas, 19% running).
   Not committed.
+
+### 2026-11-30 — Menus at 95% under a scene (branch `claude/menus-95`)
+
+- **Ray:** the dropdowns looked about 40% see-through over a busy board and
+  he asked for more opacity. Measured on main (headless Chrome, M3 at 2x,
+  Rainy night, Above water day and Plain): File, Settings, the version menu
+  and the narrow toolbar's More were all at exactly 88% under a scene and
+  solid on Plain, with no compounding opacity. What read as see-through was
+  the card text under a menu: through 12% it ghosts at about 1.3:1 and pulls
+  the menu's soft text down to about 3.9:1. At 95% the ghost is about 1.1:1
+  (barely visible) and soft text 4.4 to 4.7:1; 80% would have been worse.
+- **Change:** a menu level of its own, `--scene-pop-a: 95%`, used by
+  `.scene-pop`; bars and small dialogs stay at 88%, cards and windows at 40%,
+  Plain unchanged. An independent review found the shared-library picker
+  (`AssetLinkPicker`, chapter and World panel) off the shared style; it is on
+  `.scene-pop` now. A stale comment fixed.
+- **Test:** `lib/sceneSurfaces.test.ts` pins the levels (each declared once),
+  that the one `.scene-pop` rule uses the menu level and is scoped to a
+  scene, that bars and small dialogs use the bar level, and that `Popover`,
+  `AssetLinkPicker` and the chapter's three pickers carry the class.
+- **Verified:** typecheck, full suite, build; every toolbar menu measured at
+  95% under both scenes and solid on Plain; before and after screenshots.
+  Not committed.

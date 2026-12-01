@@ -19,7 +19,8 @@ export function AssetLinkPicker({
   onPick: (assetId: string) => void;
 }) {
   return (
-    <div className="mt-3 rounded-xl border border-rule bg-card p-3">
+    // `scene-pop`: a picker, so under a background scene it is a menu's 95%, like the chapter's cast and world pickers.
+    <div className="mt-3 scene-pop rounded-xl border border-rule bg-card p-3">
       <div className="mb-[8px] text-[10px] font-semibold uppercase tracking-wide text-faint">
         Link from the shared library
       </div>

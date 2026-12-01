@@ -145,6 +145,9 @@ body {
 :root {
   /* Bars: toolbar, footer, floating action bars, sticky headers. */
   --scene-bar-a: 88%;
+  /* Popovers and dropdown menus (Ray, 2026-11-30: at 88% the card text under
+     a menu read through it; at 95% it all but disappears). */
+  --scene-pop-a: 95%;
   /* Sheets: modal frames, a piece's page, the timeline's act bands. */
   --scene-sheet-a: 40%;
   /* Inner columns on a sheet (the beat rail, the scene canvas): a light --bg tint. */
@@ -210,9 +213,10 @@ body {
  * Cards and the surfaces that float over the app are see-through under a
  * scene too. Cards, a tile's detail window and centred dialogs at a fixed 40%
  * (Ray, after trying 30 to 100% on a slider): cards in --card, dialog frames
- * and the detail window in --panel. Popovers and dropdown menus at 88%, the
- * toolbar's level (`.scene-pop`, --card): every `Popover`, and the chapter's
- * inline cast, world and move-to pickers. Connector lines are cut out under
+ * and the detail window in --panel. Popovers and dropdown menus at 95%
+ * (`.scene-pop`, --card, --scene-pop-a): every `Popover`, the chapter's
+ * inline cast, world and move-to pickers, and the shared-library picker
+ * (`AssetLinkPicker`, in the chapter and the World panel). Connector lines are cut out under
  * cards (ui/CardCutout.tsx), so a line never shows through one. Plain is
  * untouched.
  */
@@ -223,7 +227,7 @@ body {
   background-color: color-mix(in oklab, var(--card) var(--scene-solid-a), transparent);
 }
 :root[data-scene] .scene-pop {
-  background-color: color-mix(in oklab, var(--card) var(--scene-bar-a), transparent);
+  background-color: color-mix(in oklab, var(--card) var(--scene-pop-a), transparent);
 }
 :root[data-scene] .scene-solid-panel {
   background-color: color-mix(in oklab, var(--panel) var(--scene-solid-a), transparent);
@@ -237,8 +241,8 @@ body {
  * blurs everything behind it at 5px with no dim. The scene is paused on its
  * current frame meanwhile (ui/Overlay.tsx), so the blur is of a still image.
  * Deeper layers stay hidden. Full-window layers (the chapter, a panel) are
- * unchanged: clear, with what is behind them hidden. The frame is 88%, like
- * the menus, so its text reads over the blurred layer (light --soft about 4.1
+ * unchanged: clear, with what is behind them hidden. The frame is 88%, the
+ * bars' level, so its text reads over the blurred layer (light --soft about 4.1
  * at the worst stop of Above water's teal sky, against 2.77 at 40%).
  */
 :root[data-scene]:has([data-scrim="center"]:not([data-covered])) [data-scrim][data-under],
