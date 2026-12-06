@@ -156,6 +156,36 @@ body {
 :root[data-scene] .scene-bar {
   background-color: color-mix(in oklab, var(--panel) var(--scene-bar-a), transparent);
 }
+
+/* Estoria's nib mark (NibMark, option r13-6). The toolbar tile swaps with the
+   theme so it stands out on either bar: the dark tile with a paper nib and the
+   Estoria green pin in light mode, the light tile with an ink nib and the
+   dark-theme green in dark mode. `--cut` (the band and the pin's hole) is the
+   tile colour, so they read as cut-outs. */
+.brand-tile {
+  --nib: #f6f0e2;
+  --pin: #3c7f51;
+  --cut: #2b2721;
+  background-color: #2b2721;
+}
+[data-theme="dark"] .brand-tile {
+  --nib: #2b2620;
+  --pin: #5a966b;
+  --cut: #f6f0e2;
+  background-color: #f6f0e2;
+}
+/* AppIcon: the nib with no tile, inside the bordered card circle, so it takes
+   the pair that reads on the card: the ink nib on the light card, the paper
+   nib on the dark one. */
+.app-mark {
+  --nib: #2b2620;
+  --pin: #5a966b;
+  --cut: var(--card);
+}
+[data-theme="dark"] .app-mark {
+  --nib: #f6f0e2;
+  --pin: #3c7f51;
+}
 :root[data-scene] .scene-bar-bg {
   background-color: color-mix(in oklab, var(--bg) var(--scene-bar-a), transparent);
 }

@@ -107,3 +107,44 @@ describe("fitToolbar", () => {
     expect(at(piece, 736)).toBe(FULL);
   });
 });
+
+describe("fitToolbar with the brand measured separately", () => {
+  // The same bar with the brand split out: the nib (28) and gap (8) plus
+  // "Estoria" (≈64) with the wordmark, the nib alone without it.
+  const branded: BarWidths = { ...board, fixed: [1, 233], brand: { w: 100, icon: 28 } };
+  const iconsOnly = rowWidth(branded, true, keys());
+  const markOnly = rowWidth(branded, true, keys(), true);
+
+  it("hides the wordmark after the labels go and before anything folds", () => {
+    expect(markOnly).toBe(iconsOnly - 72);
+    expect(at(branded, iconsOnly)).toMatchObject({ compact: true, markOnly: false });
+    const f = at(branded, iconsOnly - 1);
+    expect(f).toMatchObject({ compact: true, markOnly: true, squeeze: false });
+    expect(f.folded.size).toBe(0);
+    expect(at(branded, markOnly).folded.size).toBe(0);
+  });
+
+  it("folds File and Settings only once the wordmark is already hidden", () => {
+    const f = at(branded, markOnly - 1);
+    expect(f.markOnly).toBe(true);
+    expect([...f.folded].sort()).toEqual(["file", "settings"]);
+  });
+
+  it("brings everything back in reverse as the bar widens", () => {
+    const widths = [markOnly - 1, markOnly, iconsOnly, rowWidth(branded, false, keys())];
+    const steps = widths.map((w) => {
+      const f = at(branded, w);
+      return [f.compact, f.markOnly, f.folded.size > 0];
+    });
+    expect(steps).toEqual([
+      [true, true, true], // folded into More
+      [true, true, false], // out of More, wordmark still hidden
+      [true, false, false], // wordmark back, icons only
+      [false, false, false], // labels back
+    ]);
+  });
+
+  it("keeps the wordmark on a wide bar", () => {
+    expect(at(branded, 1600)).toBe(FULL);
+  });
+});

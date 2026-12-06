@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, 
 import { useStore } from "@/store/useStore";
 import { countWords, shortCount } from "@/lib/manuscript";
 import { Popover } from "@/components/ui/Popover";
+import { BrandMark } from "@/components/ui/BrandMark";
 import { isBackupPickerSupported } from "@/lib/backup";
 import { activeTarget, driveAvailableHere } from "@/lib/syncTarget";
 import { driveAuth } from "@/lib/driveAuth";
@@ -83,7 +84,8 @@ export function Toolbar() {
 
   /**
    * How the bar fits the window (`lib/toolbarFit.ts`): word labels, icons,
-   * then File and Settings folding into More, then the rest. Decided from an
+   * then the wordmark hiding beside the nib, then File and Settings folding
+   * into More, then the rest. Decided from an
    * off-layout copy of every control (the measurer below), so a wide window
    * renders exactly the bar it always did, and the answer never feeds back
    * into what it was measured from. Re-run whenever the bar's room changes
@@ -110,7 +112,8 @@ export function Toolbar() {
         avail: bar.getBoundingClientRect().width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight),
         gap: parseFloat(cs.columnGap) || 10,
         innerGap: 6, // the view group's gap-[6px]
-        fixed: [w("brand") ?? 0, w("divider") ?? 0, w("identity") ?? 0],
+        fixed: [w("divider") ?? 0, w("identity") ?? 0],
+        brand: { w: w("brand") ?? 0, icon: w("brand-icon") },
         add: labelled("add"),
         arrange: labelled("arrange"),
         actSep: w("actsep") ?? 1,
@@ -265,9 +268,18 @@ export function Toolbar() {
   /* ---- The bar's controls. Each is drawn live and again in the measurer,
      so both copies share one definition and cannot drift apart. ---- */
 
-  const brand = (
-    <span className="shrink-0 select-none font-serif text-[21px] font-semibold italic tracking-tight text-ink">
-      Estoria
+  /** The nib and the "Estoria" wordmark. On a tight bar the wordmark hides
+   *  (`markOnly`) but stays as screen-reader text, so the brand keeps its name. */
+  const brand = (markOnly: boolean) => (
+    <span className="flex shrink-0 select-none items-center gap-[8px]">
+      <BrandMark size={28} />
+      <span
+        className={
+          markOnly ? "sr-only" : "font-serif text-[21px] font-semibold italic tracking-tight text-ink"
+        }
+      >
+        Estoria
+      </span>
     </span>
   );
   const divider = <span className="h-[24px] w-px shrink-0 bg-rule" />;
@@ -883,7 +895,7 @@ export function Toolbar() {
         // No sideways scroll: what doesn't fit folds into More instead.
         className="scene-bar scene-hide-under-modal relative z-30 flex items-center gap-[10px] overflow-hidden border-b border-rule bg-panel px-4 py-[8px]"
       >
-        {brand}
+        {brand(fit.markOnly)}
         {divider}
         {identity(true)}
 
@@ -974,7 +986,8 @@ export function Toolbar() {
         inert
         className="pointer-events-none invisible fixed left-0 top-0 -z-10 flex w-max items-center gap-[10px]"
       >
-        <Measure k="brand">{brand}</Measure>
+        <Measure k="brand">{brand(false)}</Measure>
+        <Measure k="brand-icon">{brand(true)}</Measure>
         <Measure k="divider">{divider}</Measure>
         <Measure k="identity">{identity(false)}</Measure>
         {add && <Measure k="add">{addBtn(false)}</Measure>}

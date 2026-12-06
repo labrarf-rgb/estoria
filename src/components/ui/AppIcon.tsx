@@ -1,25 +1,17 @@
+import { NibMark } from "@/components/ui/BrandMark";
+
 /**
- * The app's own icon, for use inside the app.
- *
- * Served from `public/` rather than imported, and built by the same script as
- * the browser tab, install and dock icons (`art/icon.svg` → `npm run icons`),
- * so there is one piece of artwork with one place to change it. `BASE_URL`
- * keeps it correct under the production `/estoria/` path.
- *
- * This is the sheet alone (`icon-mark.svg`), without the sand tile the other
- * icons sit on: every caller already puts it inside a bordered circle, and the
+ * The app's own icon, for use inside the app: the nib mark (r13-6) without a
+ * tile. Every caller already puts it inside a bordered `bg-card` circle, and a
  * tile inside that would box it twice.
+ *
+ * With no tile, the nib takes the colours that read on the circle
+ * (`.app-mark` in index.css): ink on the light card, paper on the dark one.
  */
 export function AppIcon({ size = 36, className = "" }: { size?: number; className?: string }) {
   return (
-    <img
-      src={`${import.meta.env.BASE_URL}icon-mark.svg`}
-      alt=""
-      aria-hidden
-      width={size}
-      height={size}
-      className={`shrink-0 select-none ${className}`}
-      style={{ width: size, height: size }}
-    />
+    <span aria-hidden className={`app-mark shrink-0 select-none ${className}`} style={{ width: size, height: size }}>
+      <NibMark size={size} />
+    </span>
   );
 }
