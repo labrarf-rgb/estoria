@@ -7035,3 +7035,17 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
   status bar reads the caret's page as soon as pages show in Edit. View's
   markers come from the text View renders. A draft or series book switch
   shows its count at once.
+
+### 2026-12-06 — Page setup follow-ups
+
+- **b6fcb7c:** Standard Manuscript Format (CA), the default, is listed first
+  in `PRESETS` and so in the Page setup picker, ahead of US. SPECS updated.
+- **Readout:** the right column of Page setup reads a small grey "Each page
+  holds" label, then the serif "~N" with a smaller "words" on its baseline, a
+  hairline, then the three mono stats. The green "words a page" label is gone,
+  so the number reads as words, not pages. Copy and layout only; the estimate
+  is unchanged.
+- **Summary line:** under Format it now ends "· ~N words per page" (was
+  "words a page"), and "double‑spaced" uses a non-breaking hyphen (U+2011) so
+  it never splits across lines. `pages.test.ts` updated to match.
+- **Verified:** `npm test` 537, typecheck clean. Ray approved the look.

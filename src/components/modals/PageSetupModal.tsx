@@ -184,7 +184,7 @@ export function PageSetupModal() {
             className="flex flex-col items-center gap-[12px] border-l border-rule pl-[22px] transition-opacity"
             style={{ opacity: setup.show ? 1 : 0.42 }}
           >
-            <div className="flex h-[190px] items-end justify-center">
+            <div className="flex h-[180px] items-end justify-center">
               <div
                 className="relative border border-rule bg-card shadow-[var(--shadow)]"
                 style={{ width: p.w * scale, height: p.h * scale }}
@@ -207,12 +207,14 @@ export function PageSetupModal() {
                 </div>
               </div>
             </div>
-            <div className="text-center">
-              <div className="font-serif text-[30px] font-light leading-none text-ink">~{Math.round(wpp)}</div>
-              <div className="mt-[4px] text-[11px] font-semibold uppercase tracking-[0.1em] text-therefore">
-                words a page
+            <div className="w-full text-center">
+              {/* The verb comes first, and the unit sits on the number's line, so it reads as words, not pages. */}
+              <div className="text-[11px] font-semibold uppercase tracking-[0.1em] text-faint">Each page holds</div>
+              <div className="mt-[6px] flex items-baseline justify-center gap-[6px] whitespace-nowrap">
+                <span className="font-serif text-[30px] font-light leading-none text-ink">~{Math.round(wpp)}</span>
+                <span className="font-serif text-[15px] text-soft">words</span>
               </div>
-              <div className="mt-[8px] font-mono text-[10.5px] leading-[1.55] text-faint">
+              <div className="mt-[10px] border-t border-rule pt-[8px] font-mono text-[10.5px] leading-[1.55] text-faint">
                 about {charsPerLine(p)} characters a line
                 <br />
                 {g.lpp} lines a page

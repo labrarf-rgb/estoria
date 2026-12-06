@@ -611,9 +611,10 @@ export function charsPerLine(p: PagePreset): number {
 
 /** The quiet line under the format picker: the format's values, not editable. */
 export function presetSummary(p: PagePreset, wpp: number): string {
-  const words = `~${Math.round(wpp)} words a page`;
+  const words = `~${Math.round(wpp)} words per page`;
+  // A non-breaking hyphen (U+2011): "double-spaced" never splits across lines.
   if (p.group === "ms")
-    return `${p.paper} · ${p.marginLabel} margins · 12pt Times New Roman · double-spaced · ${words}`;
+    return `${p.paper} · ${p.marginLabel} margins · 12pt Times New Roman · double‑spaced · ${words}`;
   // Size on leading, as typesetters write it ("11 on 14.3").
   return `${p.paper} · ${p.size}/${+(p.size * p.lead).toFixed(1)} pt · ${words}`;
 }

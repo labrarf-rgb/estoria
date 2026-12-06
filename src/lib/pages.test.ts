@@ -312,15 +312,15 @@ describe("the book", () => {
     expect(uncountedHeading(held, hb, "p2")).toEqual({ before: 1, adds: 0 });
   });
 
-  it("still gives words a page for a project with nothing written", () => {
+  it("still gives words per page for a project with nothing written", () => {
     const empty = normalizeDoc({ id: "e", projectTitle: "E", chapters: [{ id: "c1", title: "A", scenes: [] }] });
     expect(Number.isFinite(wordsPerPage(empty, P("ms-ca")))).toBe(true);
   });
 
   it("summarises a format in one quiet line", () => {
     expect(presetSummary(P("ms-ca"), 322.4)).toBe(
-      "US Letter · 1 in margins · 12pt Times New Roman · double-spaced · ~322 words a page"
+      "US Letter · 1 in margins · 12pt Times New Roman · double‑spaced · ~322 words per page"
     );
-    expect(presetSummary(P("trade"), 412)).toBe("6 × 9 in · 11/14.3 pt · ~412 words a page");
+    expect(presetSummary(P("trade"), 412)).toBe("6 × 9 in · 11/14.3 pt · ~412 words per page");
   });
 });
