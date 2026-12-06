@@ -1,81 +1,110 @@
 #!/usr/bin/env bash
 #
-# Regenerate the app icons in public/ from Ray's artwork, art/icon-source.png
-# (1024×1024, transparent background, soft drop shadow).
+# Regenerate the app icons in public/ from the master, art/icon.svg (Option 2c,
+# Folded corner: a sheet of paper with a folded corner, text lines and the green
+# dot as the full stop, on a sand tile). The Android launcher icon is drawn from
+# the same file, so the two apps match.
 #
-# The source lives in art/ rather than public/ because everything in public/ is
-# copied verbatim into the build — a 450KB master nobody downloads has no
-# business being served.
+# The master lives in art/ rather than public/ because everything in public/ is
+# copied verbatim into the build, and the full 108 artboard is not something any
+# page asks for.
 #
-#   icon-512 / icon-192 / favicon-32   the card filling the frame, transparent
-#   icon-maskable-512                  inset for the safe zone, on paper
-#   apple-touch-icon (180)             less inset, on paper
+# **One artboard, cropped per use.** The master is a 108-unit Android adaptive
+# layer: the visible icon is the centre 72 units, and the mark sits inside a
+# circle of radius ~31 around the centre. Each output is the master with its
+# viewBox cropped (and the tile's corners rounded where nothing else will round
+# them), rendered at 4x and scaled down:
 #
-# **The card fills the frame.** The source carries a wide transparent margin, so
-# a straight downscale leaves the card small and lost in its own canvas — every
-# size here is trimmed to the artwork first, then padded back to square. The
-# icon is the card, not a card sitting on something.
+#   favicon.svg / favicon-32   64-unit crop, rounded tile: tabs are tiny, so
+#                              the sheet fills more of the frame
+#   icon-512 / icon-192        72-unit crop (the visible icon), rounded tile
+#   apple-touch-icon (180)     72-unit crop, square: iOS rounds it itself, and
+#                              puts black behind any transparency
+#   icon-maskable-512          84-unit crop, square, full bleed: the platform
+#                              crops to its own shape, and the guaranteed-visible
+#                              region is the centre 80% circle (radius 205 of
+#                              512). The mark's radius of ~31.7 units (with its
+#                              hairline) lands at ~193px, inside 205
+#   icon-mark.svg              the sheet alone, no tile, for AppIcon inside the
+#                              app, where the welcome circle is the surround
 #
-# **Transparent where it's seen as itself; on paper where the platform decides.**
-# A dock, a tab strip and a taskbar composite the icon onto their own surface,
-# and there the card reads as one object rather than a cream tile with a card
-# inside it. But a maskable icon must be full-bleed by spec, and iOS puts solid
-# black behind a transparent apple-touch icon — so those two are flattened onto
-# the board's card stock (#fffdf6) instead of being left to the platform. Not
-# --bg, the darker cream the canvas is drawn on: a card sitting on the canvas
-# reads as one object among many, where the near-white lets its own edges and
-# shadow do the containing — the same surround the welcome screen's circle uses.
+# **The tile stays in the favicon.** The sheet is near-white with a hairline
+# edge; on a transparent ground at 16-32px that edge drops under half a pixel
+# and the sheet vanishes into a light tab strip.
 #
-# The maskable inset: Android/ChromeOS/macOS crop an installed icon to their own
-# shape, and the guaranteed-visible region is the centre 80% circle (radius 205
-# of 512). What has to stay inside that circle is the card's *corners*, which
-# sit at half the card's diagonal from centre — not the corners of its bounding
-# box, which are empty. At 370px of bounding box that distance is ~196px,
-# comfortably inside 205.
-#
-# The PNGs are committed, so this never runs during a build or a deploy — run it
+# The PNGs are committed, so this never runs during a build or a deploy. Run it
 # by hand when the artwork changes, then commit what it writes.
 #
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PUBLIC="$ROOT/public"
-SRC="$ROOT/art/icon-source.png"
-PAPER="#fffdf6" # --card in the light theme: the surround the welcome circle uses
+SRC="$ROOT/art/icon.svg"
+TILE="#e9e0cd" # the master's tile; also the manifest's background/theme colour
 
 command -v magick >/dev/null || { echo "✗ ImageMagick (magick) not found — brew install imagemagick"; exit 1; }
 [ -f "$SRC" ] || { echo "✗ Missing $SRC"; exit 1; }
 
-# The artwork is slightly wider than it is tall, so squaring it up on the long
-# edge keeps the card touching the left and right edges — the crop Ray drew —
-# without stretching anything.
-SQUARE="$(magick "$SRC" -trim +repage -format "%[fx:max(w,h)]" info:)"
-echo "→ Artwork trims to $(magick "$SRC" -trim +repage -format '%wx%h' info:), squared at ${SQUARE}px"
+# The crops below edit these two strings; if the master is redrawn and they
+# change, stop rather than quietly render the wrong thing.
+SVG_TAG='viewBox="0 0 108 108" width="108" height="108"'
+TILE_TAG='<rect id="tile" width="108" height="108"'
+grep -qF "$SVG_TAG" "$SRC" && grep -qF "$TILE_TAG" "$SRC" \
+  || { echo "✗ $SRC no longer has the 108 artboard and #tile rect this script crops"; exit 1; }
 
-# `-alpha remove` composites against -background; `-alpha off` then drops the
-# now-pointless channel so nothing downstream reintroduces transparency.
-flatten=(-background "$PAPER" -alpha remove -alpha off)
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
 
-echo "→ Card-fills-frame sizes (transparent)"
+# crop ORIGIN SIZE RADIUS [notile] > svg
+# The master with its viewBox set to SIZE units from ORIGIN on both axes, the
+# tile moved to fill exactly that square with corner radius RADIUS (0 = square),
+# and the comment dropped. "notile" removes the tile altogether.
+crop() {
+  local o="$1" s="$2" r="$3" mode="${4:-}"
+  sed -e '/<!--/,/-->/d' \
+      -e "s|$SVG_TAG|viewBox=\"$o $o $s $s\" width=\"$s\" height=\"$s\"|" \
+      -e "s|$TILE_TAG|<rect id=\"tile\" x=\"$o\" y=\"$o\" width=\"$s\" height=\"$s\" rx=\"$r\"|" \
+      "$SRC" | if [ "$mode" = notile ]; then sed '/<rect id="tile"/d'; else cat; fi
+}
+
+# render SVG PX OUT [opaque]
+# ImageMagick's built-in SVG renderer is soft unless it rasterises above the
+# target size, so -density (which must come before the input) is set for a 4x
+# render, then scaled down. 8-bit PNG (RGBA, or RGB when opaque), no timestamps,
+# so an unchanged icon regenerates byte for byte.
+render() {
+  local svg="$1" px="$2" out="$3" opaque="${4:-}"
+  local units density
+  units="$(sed -n 's/.*viewBox="[^ ]* [^ ]* \([0-9.]*\) .*/\1/p' "$svg" | head -1)"
+  density="$(awk -v px="$px" -v u="$units" 'BEGIN { printf "%d", 72 * px * 4 / u + 1 }')"
+  local flat=() fmt=PNG32
+  [ "$opaque" = opaque ] && flat=(-background "$TILE" -alpha remove -alpha off) && fmt=PNG24
+  magick -background none -density "$density" "$svg" -resize "${px}x${px}" \
+    ${flat[@]+"${flat[@]}"} -depth 8 -define png:exclude-chunks=date,time,tIME "$fmt:$out"
+}
+
+echo "→ Tab icons (64-unit crop, rounded)"
+crop 22 64 14 > "$PUBLIC/favicon.svg"
+render "$PUBLIC/favicon.svg" 32 "$PUBLIC/favicon-32.png"
+
+echo "→ App icons (72-unit crop, rounded)"
+crop 18 72 16 > "$TMP/any.svg"
 for size in 512 192; do
-  magick "$SRC" -trim +repage -background none -gravity center \
-    -extent "${SQUARE}x${SQUARE}" -resize "${size}x${size}" \
-    "$PUBLIC/icon-${size}.png"
+  render "$TMP/any.svg" "$size" "$PUBLIC/icon-${size}.png"
 done
-magick "$SRC" -trim +repage -background none -gravity center \
-  -extent "${SQUARE}x${SQUARE}" -resize 32x32 "$PUBLIC/favicon-32.png"
 
-echo "→ Inset sizes (on paper)"
-magick "$SRC" -trim +repage -resize 370x370 \
-  -background "$PAPER" -gravity center -extent 512x512 "${flatten[@]}" \
-  "$PUBLIC/icon-maskable-512.png"
+echo "→ Apple touch icon (72-unit crop, square, opaque)"
+crop 18 72 0 > "$TMP/apple.svg"
+render "$TMP/apple.svg" 180 "$PUBLIC/apple-touch-icon.png" opaque
 
-# Apple applies only its own rounded rect, no circular mask, so the card can sit
-# fuller in the frame than the maskable version allows.
-magick "$SRC" -trim +repage -resize 153x153 \
-  -background "$PAPER" -gravity center -extent 180x180 "${flatten[@]}" \
-  "$PUBLIC/apple-touch-icon.png"
+echo "→ Maskable icon (84-unit crop, full bleed, opaque)"
+crop 12 84 0 > "$TMP/maskable.svg"
+render "$TMP/maskable.svg" 512 "$PUBLIC/icon-maskable-512.png" opaque
+
+echo "→ In-app mark (the sheet alone)"
+crop 26 56 0 notile > "$PUBLIC/icon-mark.svg"
 
 echo "→ Written:"
 cd "$PUBLIC" && magick identify icon-512.png icon-192.png favicon-32.png \
   icon-maskable-512.png apple-touch-icon.png | sed 's/^/   /'
+ls -1 favicon.svg icon-mark.svg | sed 's/^/   /'

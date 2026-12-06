@@ -1,18 +1,19 @@
 /**
  * The app's own icon, for use inside the app.
  *
- * Served from `public/` rather than imported, so this is the same file the
- * browser tab, the install prompt and the dock icon all use — one piece of
- * artwork with one place to change it (`art/icon-source.png` → `npm run icons`).
- * `BASE_URL` keeps it correct under the production `/estoria/` path.
+ * Served from `public/` rather than imported, and built by the same script as
+ * the browser tab, install and dock icons (`art/icon.svg` → `npm run icons`),
+ * so there is one piece of artwork with one place to change it. `BASE_URL`
+ * keeps it correct under the production `/estoria/` path.
  *
- * No frame, no background: the artwork is a card with its own edges and its own
- * drop shadow, and boxing it up would just draw a second shape around it.
+ * This is the sheet alone (`icon-mark.svg`), without the sand tile the other
+ * icons sit on: every caller already puts it inside a bordered circle, and the
+ * tile inside that would box it twice.
  */
 export function AppIcon({ size = 36, className = "" }: { size?: number; className?: string }) {
   return (
     <img
-      src={`${import.meta.env.BASE_URL}icon-192.png`}
+      src={`${import.meta.env.BASE_URL}icon-mark.svg`}
       alt=""
       aria-hidden
       width={size}

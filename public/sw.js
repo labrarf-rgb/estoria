@@ -129,7 +129,7 @@ async function precache() {
   // "./" is deliberately absent: `cacheShell` is the only thing that writes the
   // shell, and a `cache.add("./")` here would re-fetch and overwrite it without
   // any of the checks that function exists for.
-  const urls = new Set(["./manifest.webmanifest", "./favicon-32.png", "./icon-192.png"]);
+  const urls = new Set(["./manifest.webmanifest", "./favicon-32.png", "./favicon.svg", "./icon-192.png", "./icon-mark.svg"]);
   try {
     const res = await fetch("./", { cache: "reload" });
     // A deploy can land between this worker installing and this fetch, so the
