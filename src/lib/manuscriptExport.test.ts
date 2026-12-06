@@ -3,14 +3,18 @@ import { createHash } from "node:crypto";
 import { normalizeDoc, reconcileWords } from "@/store/persistence";
 import { bookPages, pagesBefore, presetById } from "@/lib/pages";
 import { buildDocx } from "@/lib/manuscriptExport";
+import { zipStore } from "@/lib/zip";
 import type { AuthorDetails, PageSetup, StoryDoc } from "@/types";
 
 /**
  * The .docx follows Page setup (docs/pagecount/mockup/NOTES.md, "What the
- * .docx export changes"). The manuscript formats for the US and Canada must
- * produce exactly the file this app wrote before Page setup existed, so the
- * hashes below were captured from that code on 2026-12-05, with the clock
- * fixed (the zip stamps the time).
+ * .docx export changes"). The manuscript formats for the US and Canada
+ * produce the file this app wrote before Page setup existed, with one
+ * deliberate change (2026-12-05 review): the front matter is its own section,
+ * unnumbered, and the text is numbered from 1 on its first page, as standard
+ * manuscript format counts it. `LEGACY` hashes are the pre-Page-setup files
+ * (captured with the clock fixed; the zip stamps the time); a test undoes
+ * exactly that change and gets them back. `GOLDEN` pins today's files.
  */
 
 const PROSE =
@@ -67,7 +71,7 @@ const AUTHORS: Record<string, AuthorDetails> = {
 };
 
 /** Captured from the pre-Page-setup exporter (see the note at the top). */
-const GOLDEN: Record<string, string> = {
+const LEGACY: Record<string, string> = {
   "book/full": "8375e76e5d9d1163fbd2e71e2efc183a0662af76b0b05c7008203e3fb36d5185",
   "book/none": "77abb8d26f31f162e26426e475cfbf4b730a527c549f3045221476a46209d859",
   "book/bylineOnly": "620f4fcb33bda8790b257dd55a7a089fa744c3961ed221e115aa6982fa14d94d",
@@ -82,7 +86,37 @@ const GOLDEN: Record<string, string> = {
   "anthology/bylineOnly": "fcc3124ab767f078fee01b38ff3ec227e57dd18ed87fec6e28de47cf444c5608",
 };
 
+/** Today's files: LEGACY plus the front matter section (see the note at the top). */
+const GOLDEN: Record<string, string> = {
+  "book/full": "2675c5aeb49a542b88dac133d5d292d3b414bfc3964dea095830b65629ef5bd0",
+  "book/none": "24dca2b1cb6e759efed99d39287ee6eb30921224e3b798dcc27dde79ef00d63c",
+  "book/bylineOnly": "fa712406ac37b690d6d7d07a84e1b77ae7d77cef3f8b1aaba054d41806a960bf",
+  "poem/full": "d9356210d42b726eb848196082c37f116a9a007a205dae75d95acdf05701b88a",
+  "poem/none": "d5abb3edef807619a3a49689c880249a373f6c8a996f344fc4f97ef7e4d2fe6c",
+  "poem/bylineOnly": "02d4b0e0316ba1e246d6f6cdca05598da2a462acfafad86d847118ff4191c449",
+  "story/full": "fea88828fb7aacf7297d0a87909e4219f655c34192aa47291b1a40b4dc1afcf8",
+  "story/none": "7f50de3fb0c02a1d2dd3c78ede06781a8e6c529b818ccf9b327ebce113605058",
+  "story/bylineOnly": "1a4cd9e87bcba53f13ecef819cdb720512698a3604e9e6acacbac136546eab43",
+  "anthology/full": "68fcb65fa6db10682620cf067e97fd24dfdf310ea95909d94781917ef5928f4d",
+  "anthology/none": "3af8f612667d0961bcc4f95a5e80a604ad086a475d343c538cee9740af0470e0",
+  "anthology/bylineOnly": "60f9e779a5022d428ec54c2a3454e4d76a6b3d98f75abb268ca9497a67147f2a",
+};
+
 const hash = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
+
+/** The front matter's own sectPr, as the manuscript export writes it (US Letter). */
+const FRONT_SECT =
+  '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>';
+
+/** Undo the front matter section: one section, numbered from the title page. */
+function legacyDocument(xml: string): string {
+  const at = xml.indexOf(FRONT_SECT);
+  if (at < 0) return xml;
+  let out = xml.slice(0, at) + xml.slice(at + FRONT_SECT.length);
+  const next = out.indexOf("<w:p><w:pPr>", at) + "<w:p><w:pPr>".length;
+  out = out.slice(0, next) + "<w:pageBreakBefore/>" + out.slice(next);
+  return out.replace('<w:pgNumType w:start="1"/>', '<w:titlePg w:val="true"/>');
+}
 
 /** The parts of a stored (not deflated) zip, by name. */
 function parts(zip: Uint8Array): Record<string, string> {
@@ -110,17 +144,55 @@ describe(".docx: manuscript formats keep today's file", () => {
   afterEach(() => vi.useRealTimers());
 
   for (const setup of [undefined, { preset: "ms-ca" }, { preset: "ms-us" }, { preset: "ms-us", numbering: "chapter" as const, show: false }]) {
-    it(`is byte for byte the old file with ${setup ? JSON.stringify(setup) : "no pageSetup"}`, () => {
+    it(`is byte for byte today's file with ${setup ? JSON.stringify(setup) : "no pageSetup"}`, () => {
       for (const [f, mk] of Object.entries(FIXTURES))
         for (const [a, au] of Object.entries(AUTHORS))
           expect(hash(buildDocx(mk(setup), au)), `${f}/${a}`).toBe(GOLDEN[`${f}/${a}`]);
     });
   }
 
-  it("numbers a manuscript straight through even when the screen restarts per chapter", () => {
+  it("differs from the pre-Page-setup file only by the front matter section", () => {
+    for (const [f, mk] of Object.entries(FIXTURES))
+      for (const [a, au] of Object.entries(AUTHORS)) {
+        const p = parts(buildDocx(mk({ preset: "ms-us" }), au));
+        p["word/document.xml"] = legacyDocument(p["word/document.xml"]);
+        const enc = new TextEncoder();
+        const zip = zipStore(Object.entries(p).map(([name, text]) => ({ name, data: enc.encode(text) })));
+        expect(hash(zip), `${f}/${a}`).toBe(LEGACY[`${f}/${a}`]);
+      }
+  });
+
+  it("numbers a manuscript straight through from the first page of text, even when the screen restarts", () => {
     const xml = parts(buildDocx(FIXTURES.book({ preset: "ms-ca", numbering: "chapter" }), AUTHORS.full))["word/document.xml"];
-    expect(xml.match(/<w:sectPr>/g)).toHaveLength(1);
-    expect(xml).not.toContain("pgNumType");
+    // The front matter's section, then the text's: numbered once, from 1.
+    expect(xml.match(/<w:sectPr>/g)).toHaveLength(2);
+    expect(xml.match(/pgNumType/g)).toHaveLength(1);
+    expect(xml).toContain('<w:pgNumType w:start="1"/>');
+  });
+
+  it("agrees with the screen: Continuous numbering puts the first chapter, and an anthology's first piece, where the file does", () => {
+    for (const [name, preset] of [["book", "ms-us"], ["story", "ms-ca"], ["anthology", "ms-uk"]] as const) {
+      const doc = reconcileWords(FIXTURES[name]({ preset, numbering: "book" }));
+      const xml = parts(buildDocx(doc, AUTHORS.full))["word/document.xml"];
+      // The front matter: everything up to its sectPr. No header there, so no number.
+      const frontEnd = xml.indexOf("</w:sectPr>");
+      const front = xml.slice(0, frontEnd);
+      expect(front).not.toContain("headerReference");
+      // The text: numbered from 1, under the header.
+      const text = xml.slice(frontEnd);
+      expect(text).toContain('<w:headerReference w:type="default" r:id="rId2"/>');
+      expect(text).toContain('<w:pgNumType w:start="1"/>');
+      expect(text).not.toContain("titlePg");
+      // Pages ahead of the first chapter in the text: one per page break before
+      // its title (an anthology's section heading page). The screen's count of
+      // pages before it must be the same, so its p. 1 is the file's.
+      const first = doc.chapters.find((c) => c.manuscript)!;
+      const firstTitle = name === "anthology" ? first.title : name === "story" ? doc.projectTitle : `Chapter 1. ${first.title}`;
+      const upTo = text.slice(0, text.indexOf(`>${firstTitle}<`));
+      const filePagesBefore = (upTo.match(/<w:pageBreakBefore\/>/g) ?? []).length;
+      const book = bookPages(doc, presetById(preset));
+      expect(pagesBefore(doc, book, first.id), name).toBe(filePagesBefore);
+    }
   });
 });
 
@@ -131,13 +203,14 @@ describe(".docx: A4 manuscript formats change only paper and margins", () => {
         const us = parts(buildDocx(mk({ preset: "ms-us" }), AUTHORS.full));
         const a4 = parts(buildDocx(mk({ preset: id }), AUTHORS.full));
         expect(a4["word/document.xml"]).toContain('<w:pgSz w:w="11906" w:h="16838"/>');
+        expect(a4["word/document.xml"]).not.toContain('w:w="12240"');
         expect(a4["word/document.xml"]).toContain(
           '<w:pgMar w:top="1417" w:right="1417" w:bottom="1417" w:left="1417" w:header="708" w:footer="708" w:gutter="0"/>'
         );
         // Map the geometry back and the file is the US one: nothing else moved.
         const back = a4["word/document.xml"]
-          .replace('<w:pgSz w:w="11906" w:h="16838"/>', '<w:pgSz w:w="12240" w:h="15840"/>')
-          .replace(
+          .replaceAll('<w:pgSz w:w="11906" w:h="16838"/>', '<w:pgSz w:w="12240" w:h="15840"/>')
+          .replaceAll(
             '<w:pgMar w:top="1417" w:right="1417" w:bottom="1417" w:left="1417" w:header="708" w:footer="708" w:gutter="0"/>',
             '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>'
           )
@@ -166,7 +239,8 @@ describe(".docx: book formats", () => {
     expect(p["word/styles.xml"]).toContain('w:line="286" w:lineRule="exact"');
     expect(p["word/styles.xml"]).toContain("Times New Roman");
     expect(p["word/settings.xml"]).toContain("<w:mirrorMargins/>");
-    expect(p["word/settings.xml"]).toContain("<w:autoHyphenation/>");
+    // No hyphenation: the estimate doesn't model it, and the file sets what the screen counted.
+    expect(p["word/settings.xml"]).not.toContain("Hyphenation");
     expect(p["[Content_Types].xml"]).toContain("/word/settings.xml");
     expect(p["[Content_Types].xml"]).toContain("/word/footer1.xml");
   });

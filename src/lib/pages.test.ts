@@ -7,14 +7,17 @@ import {
   layoutChapter,
   markerSlots,
   pageAt,
+  pagesBefore,
   pageSetupOf,
   presetById,
   presetSummary,
   readPageSetup,
   shownPage,
+  uncountedHeading,
   wordsPerPage,
 } from "@/lib/pages";
 import { parseBlocks, scanBlocks } from "@/lib/manuscript";
+import { inlineTokens } from "@/lib/inline";
 import { normalizeDoc as norm, reconcileWords } from "@/store/persistence";
 /** Read like a file, with the word counts settled as an import does. */
 const normalizeDoc = (raw: unknown) => reconcileWords(norm(raw));
@@ -127,6 +130,27 @@ describe("layout", () => {
     const p = P("ms-ca");
     const plain = layoutChapter(prose(3), p, false).bodyLines;
     expect(layoutChapter(prose(3).replace(/tide/g, "**tide**"), p, false).bodyLines).toBe(plain);
+    // Emphasis across words, as the export's tokenizer reads it.
+    expect(layoutChapter(prose(3).replace(/the steps and waited/g, "*the steps and waited*"), p, false).bodyLines).toBe(plain);
+  });
+
+  it("measures exactly what the export prints, a link as typed", () => {
+    const p = P("trade");
+    // One long line of words, so a few characters' width shows as a line.
+    const filler = Array.from({ length: 120 }, () => "word").join(" ");
+    const lines = (t: string) => layoutChapter(t, p, false).bodyLines;
+    // Neither the .docx nor View reads links: the tokenizer they share hands
+    // `[text](url)` back as plain text, printed as typed. So it measures as
+    // that whole string, not as `text` (screen = file).
+    const link = "[harbour](https://example.com/page)";
+    expect(inlineTokens(link)).toEqual([{ text: link }]);
+    const many = (w: string) => Array.from({ length: 60 }, () => w).join(" ");
+    expect(lines(many(link))).toBeGreaterThan(lines(many("harbour")));
+    // And a snake_case_word loses the underscores the tokenizer reads as italics,
+    // as the export does.
+    const snake = `${filler} snake_case_word ${filler}`;
+    const stripped = `${filler} snakecaseword ${filler}`;
+    expect(layoutChapter(snake, p, false).bodyLines).toBe(layoutChapter(stripped, p, false).bodyLines);
   });
 
   it("sets each kept line on its own (a poem)", () => {
@@ -256,6 +280,36 @@ describe("the book", () => {
     expect(c3.before).toBe(b.chapters.get("c1")!.pages);
     expect(shownPage(1, c3.before, "chapter")).toBe(1);
     expect(shownPage(1, c3.before, "book")).toBe(c3.before + 1);
+  });
+
+  it("puts a not-yet-counted piece after the heading page its new section opens", () => {
+    const anth = normalizeDoc({
+      id: "a",
+      projectTitle: "A",
+      form: "anthology",
+      chapters: [
+        { id: "p1", num: 1, title: "One", section: "Part One", scenes: [], manuscript: prose(10) },
+        // Typed into, not yet counted (words 0): opens Part Two, which nobody holds yet.
+        { id: "p2", num: 2, title: "Two", section: "Part Two", scenes: [], manuscript: "Just begun." },
+        { id: "p3", num: 3, title: "Three", section: "Part Three", scenes: [], manuscript: prose(4) },
+      ],
+    });
+    anth.chapters[1].words = 0;
+    const b = bookPages(anth, P("ms-ca"));
+    expect(b.chapters.has("p2")).toBe(false);
+    const p1 = b.chapters.get("p1")!;
+    // Part One's heading, p1's pages, then Part Two's heading.
+    expect(pagesBefore(anth, b, "p2")).toBe(1 + p1.pages + 1);
+    expect(uncountedHeading(anth, b, "p2")).toEqual({ before: 1, adds: 1 });
+    // A counted piece, or one whose section heading a later counted piece holds.
+    expect(uncountedHeading(anth, b, "p1")).toEqual({ before: 0, adds: 0 });
+    const held = normalizeDoc({
+      ...anth,
+      chapters: anth.chapters.map((c) => (c.id === "p3" ? { ...c, section: "Part Two" } : c)),
+    });
+    held.chapters[1].words = 0;
+    const hb = bookPages(held, P("ms-ca"));
+    expect(uncountedHeading(held, hb, "p2")).toEqual({ before: 1, adds: 0 });
   });
 
   it("still gives words a page for a project with nothing written", () => {

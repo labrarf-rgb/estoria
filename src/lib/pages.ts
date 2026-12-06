@@ -1,6 +1,7 @@
 import type { Chapter, PageNumbering, PageSetup, StoryDoc } from "@/types";
 import { markupPrefix, scanBlocks, type BlockSpan } from "@/lib/manuscript";
 import { inOrder, isAnthology, pieceLineBreaks } from "@/lib/anthology";
+import { inlineTokens } from "@/lib/inline";
 
 /**
  * Pages: the estimate behind every page number in the app, and the page
@@ -229,12 +230,46 @@ export function geometry(p: PagePreset): PageGeometry {
   return { widthPt, heightPt, lpp, indentPt: p.indent, size: p.size, headLines: 2 + sinkLines, sinkLines };
 }
 
-/** Inline markdown (* _ ~ `) takes no room on the page. */
-const isMark = (ch: string): boolean => ch === "*" || ch === "_" || ch === "~" || ch === "`";
-
 function widthPt(s: string, size: number): number {
   let u = 0;
-  for (const ch of s) if (!isMark(ch)) u += glyph(ch);
+  for (const ch of s) u += glyph(ch);
+  return (u * size) / 1000;
+}
+
+/**
+ * Which characters of a source line print: the export's own tokenizer
+ * (`inlineTokens`, as `.docx` `runsFor` and View use it) decides, so the
+ * emphasis marks it strips take no room and everything it prints does, a
+ * `[link](url)` included (neither the export nor View reads links; they print
+ * as typed). 1 = printed, by UTF-16 index.
+ */
+function printedMask(line: string): Uint8Array {
+  const mask = new Uint8Array(line.length).fill(1);
+  let at = 0;
+  for (const t of inlineTokens(line)) {
+    const marked = t.bold || t.italic || t.strike || t.code;
+    if (!marked) {
+      at += t.text.length;
+      continue;
+    }
+    const d = t.code ? 1 : t.bold && t.italic ? 3 : t.bold || t.strike ? 2 : 1;
+    mask.fill(0, at, at + d);
+    mask.fill(0, at + d + t.text.length, at + 2 * d + t.text.length);
+    at += 2 * d + t.text.length;
+  }
+  return mask;
+}
+
+/** Width of `line[from, to)`, counting only what prints. */
+function printedWidth(line: string, from: number, to: number, mask: Uint8Array, size: number): number {
+  let u = 0;
+  for (let i = from; i < to; i++) {
+    if (!mask[i]) continue;
+    const code = line.charCodeAt(i);
+    // A surrogate pair is one glyph: measure it once, at its first half.
+    if (code >= 0xdc00 && code <= 0xdfff) continue;
+    u += glyph(line[i]);
+  }
   return (u * size) / 1000;
 }
 
@@ -269,10 +304,11 @@ function lineOffsets(text: string, p: PagePreset, keepLines: boolean, spans: Blo
   const word = /\S+/g;
   /** Set one source line's words, carrying on from `x` (a paragraph's soft-wrapped lines run together). */
   const run = (line: string, base: number, firstIndent: number) => {
+    const mask = printedMask(line);
     word.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = word.exec(line))) {
-      const w = widthPt(m[0], g.size);
+      const w = printedWidth(line, m.index, m.index + m[0].length, mask, g.size);
       if (x < 0) {
         out.push(base + m.index);
         x = firstIndent + w;
@@ -504,7 +540,37 @@ export function pagesBefore(doc: Pick<StoryDoc, "form" | "chapters">, book: Book
     const e = book.chapters.get(c.id);
     n += e ? e.opens + e.pages : 0;
   }
-  return n;
+  return n + uncountedHeading(doc, book, chapterId).before;
+}
+
+/**
+ * The section heading page of an anthology piece the count hasn't reached yet
+ * (its first words typed, the `words` cache not caught up): `before` is 1 when
+ * the heading would open ahead of it, `adds` is 1 when that page is not
+ * already in the total (no counted piece after it in the same section holds
+ * the heading now). 0 and 0 for a counted chapter, or outside an anthology.
+ */
+export function uncountedHeading(
+  doc: Pick<StoryDoc, "form" | "chapters">,
+  book: BookPages,
+  chapterId: string
+): { before: number; adds: number } {
+  if (!isAnthology(doc) || book.chapters.has(chapterId)) return { before: 0, adds: 0 };
+  const order = reading(doc);
+  const k = order.findIndex((c) => c.id === chapterId);
+  const s = order[k]?.section?.trim() ?? "";
+  if (!s) return { before: 0, adds: 0 };
+  let prev = "";
+  for (let i = k - 1; i >= 0; i--) {
+    if (book.chapters.has(order[i].id)) {
+      prev = order[i].section?.trim() ?? "";
+      break;
+    }
+  }
+  if (prev === s) return { before: 0, adds: 0 };
+  const next = order.slice(k + 1).find((c) => book.chapters.has(c.id));
+  const held = !!next && (next.section?.trim() ?? "") === s;
+  return { before: 1, adds: held ? 0 : 1 };
 }
 
 /**

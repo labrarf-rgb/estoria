@@ -27,17 +27,21 @@ export const PAGE_SETTLE_MS = 150;
 /**
  * `value` as of the last pause in its changes, for page estimates: laying out
  * a long chapter costs milliseconds, and a page count only moves at paragraph
- * scale, so it is not worth doing on every keystroke. A new `key` (another
- * chapter, another project, the project read back on launch) takes the value
- * at once, as does the first render. Off (`on` false) it is
- * just `value`, with no timer and no extra render.
+ * scale, so it is not worth doing on every keystroke. A new `id` (another
+ * chapter, another project), another draft version or series book, and the
+ * project read back on launch take the value at once, as does the first
+ * render. Off (`on` false) it is just `value`, with no timer and no extra
+ * render.
  */
 export function useSettled<T>(value: T, on: boolean, id?: string): T {
   // The stored project arrives after the first render (persist reads it back
   // asynchronously): that arrival is not typing, so it shows at once rather
   // than after a pause (no "~0 pages" flash on a reload).
   const hydrated = useHydrated();
-  const key = `${id ?? ""}|${hydrated ? 1 : 0}`;
+  // Another draft version (or book of a series) is another text: shown at once.
+  const draft = useStore((s) => s.doc.activeDraftId);
+  const bookId = useStore((s) => s.doc.activeBookId);
+  const key = `${id ?? ""}|${hydrated ? 1 : 0}|${draft ?? ""}|${bookId ?? ""}`;
   const [held, setHeld] = useState({ value, key, on });
   useEffect(() => {
     if (!on || Object.is(held.value, value)) return;

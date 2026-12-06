@@ -6,7 +6,16 @@ import { ChapterMetaRow, ChapterModeTabs } from "@/components/ChapterMeta";
 import { countWords, scanBlocks, shortCount } from "@/lib/manuscript";
 import { ProseChapter, PageMarkerFace } from "@/components/ProsePane";
 import { Slot, useCountUnit, useSettled } from "@/components/ui/CountSwap";
-import { bookPages, layoutChapter, markerSlots, pageAt, pagesBefore, shownPage, type PageMark } from "@/lib/pages";
+import {
+  bookPages,
+  layoutChapter,
+  markerSlots,
+  pageAt,
+  pagesBefore,
+  shownPage,
+  uncountedHeading,
+  type PageMark,
+} from "@/lib/pages";
 import type { Chapter } from "@/types";
 import { isAnthology, pieceLineBreaks, pieceNouns } from "@/lib/anthology";
 import type { ReactNode } from "react";
@@ -144,10 +153,19 @@ export function ManuscriptModal({ ch, page = false }: { ch: Chapter; page?: bool
    * the same switch, so the sheet is then exactly as it was.
    */
   const { setup, unit } = useCountUnit();
-  trackCaret.current = setup.show && view === "edit";
-  // Laid out from the text as of the last pause in typing (`useSettled`), not
-  // on every keystroke; another chapter takes effect at once.
-  const pageText = useSettled(text, setup.show, ch.id);
+  const caretOn = setup.show && view === "edit";
+  trackCaret.current = caretOn;
+  // Turned on (pages shown in Edit, or page details switched on): read where
+  // the caret already is, so the status bar is right before it next moves.
+  useEffect(() => {
+    if (caretOn && taRef.current) setCaret(taRef.current.selectionEnd);
+  }, [caretOn, ch.id]);
+  // In Edit, laid out from the text as of the last pause in typing
+  // (`useSettled`), not on every keystroke; another chapter takes effect at
+  // once. In View nothing is typed, so the text is used as it is: the markers
+  // then index exactly the text `ProseChapter` renders (`ch.manuscript`, which
+  // `text` is), never a copy a keystroke behind it.
+  const pageText = useSettled(text, setup.show && view === "edit", ch.id);
   const pageChapters = useSettled(doc.chapters, setup.show, ch.id);
   const layout = useMemo(
     () => (setup.show && pageText.trim() ? layoutChapter(pageText, setup.preset, keepLines, ch.id) : null),
@@ -161,6 +179,8 @@ export function ManuscriptModal({ ch, page = false }: { ch: Chapter; page?: bool
     [setup.show, setup.preset, pageChapters, doc.form, doc.keepLineBreaks]
   );
   const before = book ? pagesBefore({ form: doc.form, chapters: pageChapters }, book, ch.id) : 0;
+  // A piece the count hasn't reached yet may open a section: its heading page.
+  const headingAdds = book ? uncountedHeading({ form: doc.form, chapters: pageChapters }, book, ch.id).adds : 0;
   const offset = setup.numbering === "book" ? before : 0;
   const markers = useMemo(() => (layout ? markerSlots(pageText, layout) : undefined), [layout, pageText]);
   // The page at the top of View's scroll, read off the markers drawn there.
@@ -187,6 +207,7 @@ export function ManuscriptModal({ ch, page = false }: { ch: Chapter; page?: bool
       ? `Page ${shownPage(herePage, before, "book")} of ${(
           (book?.total ?? 0) -
           (book?.chapters.get(ch.id)?.pages ?? 0) +
+          headingAdds +
           layout.pages
         ).toLocaleString()}`
       : `Page ${herePage} of ${layout.pages}`;

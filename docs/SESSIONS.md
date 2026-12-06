@@ -7018,3 +7018,20 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
   marker layer now renders after the textarea, so its scroll listener binds
   when both mount together (it didn't before). `npm test` 533, typecheck
   clean. Not committed.
+- **Review of 57c6e14 (same day), not committed:** standard manuscript format
+  numbers from the first page of text, not the title page (Shunn: "Page
+  numbering begins with 1 on the second page of the manuscript (the first
+  page of actual text)", shunn.net/format/novel.html), so the manuscript
+  .docx now puts the title page and an anthology's contents in their own
+  section, with no header and no number, and numbers the text from 1. That
+  changes the US/CA files: the hashes are re-pinned, and a test undoes the
+  change and gets the old files back byte for byte. A test checks that the
+  screen's Continuous numbering puts the first chapter where the file does.
+  Book .docx: hyphenation removed, so the file sets what the estimate counted
+  (hyphenation later, in both). The estimate measures what the export's
+  inline tokenizer prints (a link counts as typed, since neither the export
+  nor View reads links). A piece the count hasn't reached yet gets its
+  section heading page in "pages before" and in the status bar total. The
+  status bar reads the caret's page as soon as pages show in Edit. View's
+  markers come from the text View renders. A draft or series book switch
+  shows its count at once.

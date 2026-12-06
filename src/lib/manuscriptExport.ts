@@ -120,10 +120,11 @@ const esc = (s: string): string =>
  * changes"). Lengths are twips (1/20 pt, 1440 an inch).
  *
  * **Manuscript formats** stay standard manuscript format: only the paper and
- * margins change, so the US and Canadian formats write exactly the file this
- * app always has. **Book formats** set the trim, margins, body size and exact
- * leading, justified, with mirror margins, hyphenation, one section per
- * chapter, a sunk chapter opening, a centred folio and a plain title page.
+ * margins change, and the front matter is its own unnumbered section so page 1
+ * is the first page of text. **Book formats** set the trim, margins, body size
+ * and exact leading, justified, with mirror margins, one section per chapter,
+ * a sunk chapter opening, a centred folio and a plain title page. No
+ * hyphenation in either: the estimate doesn't model it (later, in both).
  */
 interface DocxLayout {
   preset: PagePreset;
@@ -303,7 +304,7 @@ const CONTENT_TYPES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>
 </Types>`;
 
-/** A book interior: a footer (the folio) and settings (mirror margins, hyphenation) instead of the header. */
+/** A book interior: a footer (the folio) and settings (mirror margins) instead of the header. */
 const BOOK_CONTENT_TYPES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
 <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -354,11 +355,14 @@ function styles(L: DocxLayout): string {
 </w:styles>`;
 }
 
-/** Mirror margins (inside and outside swap on verso pages) and hyphenation, for a book. */
+/**
+ * Mirror margins (inside and outside swap on verso pages), for a book. No
+ * hyphenation: the estimate (lib/pages) doesn't hyphenate, and the file sets
+ * what the screen counted. Hyphenation is for later, in both at once.
+ */
 const BOOK_SETTINGS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
 <w:mirrorMargins/>
-<w:autoHyphenation/>
 </w:settings>`;
 
 /** A book's folio: the page number, centred at the foot. */
@@ -372,7 +376,7 @@ const BOOK_FOOTER = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:r><w:fldChar w:fldCharType="end"/></w:r>
 </w:p></w:ftr>`;
 
-/** Surname / Title / page, top right of every page after the first. */
+/** Surname / Title / page, top right of every page of the text (not the front matter). */
 function header(surname: string, title: string): string {
   const label = esc(`${surname ? `${surname} / ` : ""}${title} / `);
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -449,6 +453,9 @@ export function buildDocx(doc: StoryDoc, author: AuthorDetails): Uint8Array {
   if (byline) body.push(para(plainRun(`by ${byline}`), { align: "center" }, L));
 
   const piece = isPiece(doc);
+  // Where the front matter (title page, an anthology's contents) ends and the
+  // text begins.
+  let frontEnd = body.length;
   if (isAnthology(doc)) {
     // An anthology: a contents page, a page for each section heading, and each
     // piece on a new page under its own title, with its own line breaks.
@@ -459,6 +466,7 @@ export function buildDocx(doc: StoryDoc, author: AuthorDetails): Uint8Array {
       if (opens) body.push(para(runsFor(opens), {}, L));
       body.push(para(runsFor(pieceTitle(c)), { indent: !!c.section?.trim() }, L));
     }
+    frontEnd = body.length;
     for (const { c, opens, keepLines } of entries) {
       if (opens) body.push(para(runsFor(opens), { align: "center", pageBreakBefore: true }, L));
       body.push(para(runsFor(pieceTitle(c)), { align: "center", pageBreakBefore: true }, L));
@@ -473,12 +481,26 @@ export function buildDocx(doc: StoryDoc, author: AuthorDetails): Uint8Array {
     body.push(...chapterParagraphs(c.manuscript ?? "", !!doc.keepLineBreaks, L));
   }
 
-  // One section, so pages number straight through, as a manuscript's header counts them.
+  // Two sections. The front matter has no header and no number; the text is
+  // numbered from 1 on its first page, under Surname / Title / page, and
+  // straight through from there, as standard manuscript format counts it
+  // ("Page numbering begins with 1 on the second page of the manuscript (the
+  // first page of actual text)": shunn.net/format/novel.html). lib/pages
+  // `pagesBefore` counts the same way, so Continuous numbering on screen and
+  // the file agree. With nothing written there is only the title page.
+  const text = body.length > frontEnd;
+  if (text) {
+    const last = body[frontEnd - 1];
+    const at = last.lastIndexOf("</w:pPr>");
+    body[frontEnd - 1] = last.slice(0, at) + "<w:sectPr>" + pageGeometry(L) + "</w:sectPr>" + last.slice(at);
+    // The section break starts the page; a page break as well would leave one blank.
+    body[frontEnd] = body[frontEnd].replace("<w:pageBreakBefore/>", "");
+  }
   const sectPr =
     "<w:sectPr>" +
     '<w:headerReference w:type="default" r:id="rId2"/>' +
     pageGeometry(L) +
-    '<w:titlePg w:val="true"/>' +
+    (text ? '<w:pgNumType w:start="1"/>' : '<w:titlePg w:val="true"/>') +
     "</w:sectPr>";
 
   return zipStore([
