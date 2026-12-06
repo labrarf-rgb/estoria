@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
-# Regenerate the app icons in public/ from the master, art/icon.svg (Option 2c,
-# Folded corner: a sheet of paper with a folded corner, text lines and the green
-# dot as the full stop, on a sand tile). The Android launcher icon is drawn from
+# Regenerate the app icons in public/ from the master, art/icon.svg (Option
+# 2c-v3, Ink tile: a cream sheet of paper with a folded corner, text lines and
+# the green dot as the full stop, on an ink tile). The Android launcher icon is drawn from
 # the same file, so the two apps match.
 #
 # The master lives in art/ rather than public/ because everything in public/ is
@@ -11,7 +11,7 @@
 #
 # **One artboard, cropped per use.** The master is a 108-unit Android adaptive
 # layer: the visible icon is the centre 72 units, and the mark sits inside a
-# circle of radius ~31 around the centre. Each output is the master with its
+# circle of radius ~32.5 around the centre. Each output is the master with its
 # viewBox cropped (and the tile's corners rounded where nothing else will round
 # them), rendered at 4x and scaled down:
 #
@@ -23,14 +23,20 @@
 #   icon-maskable-512          84-unit crop, square, full bleed: the platform
 #                              crops to its own shape, and the guaranteed-visible
 #                              region is the centre 80% circle (radius 205 of
-#                              512). The mark's radius of ~31.7 units (with its
-#                              hairline) lands at ~193px, inside 205
+#                              512). The mark's radius of ~32.5 units lands at
+#                              ~198px, inside 205
 #   icon-mark.svg              the sheet alone, no tile, for AppIcon inside the
 #                              app, where the welcome circle is the surround
 #
-# **The tile stays in the favicon.** The sheet is near-white with a hairline
-# edge; on a transparent ground at 16-32px that edge drops under half a pixel
-# and the sheet vanishes into a light tab strip.
+# **The tile stays in the favicon.** The sheet is near-white; on a transparent
+# ground at 16-32px it vanishes into a light tab strip.
+#
+# **New artwork needs a new ?v= in public/manifest.webmanifest.** Since Chrome
+# 144 an installed app re-downloads its icons only when a manifest icon URL
+# changes; new pixels at the same URL never reach the dock or launcher. The
+# file names stay put and the manifest's icon srcs carry the artwork's name
+# (`icon-192.png?v=2c3`): change that tag on all three whenever this runs for a
+# new drawing.
 #
 # The PNGs are committed, so this never runs during a build or a deploy. Run it
 # by hand when the artwork changes, then commit what it writes.
@@ -40,7 +46,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PUBLIC="$ROOT/public"
 SRC="$ROOT/art/icon.svg"
-TILE="#e9e0cd" # the master's tile; also the manifest's background/theme colour
+TILE="#2b2620" # the master's tile; also the manifest's background (splash) colour
 
 command -v magick >/dev/null || { echo "✗ ImageMagick (magick) not found — brew install imagemagick"; exit 1; }
 [ -f "$SRC" ] || { echo "✗ Missing $SRC"; exit 1; }
@@ -102,7 +108,7 @@ crop 12 84 0 > "$TMP/maskable.svg"
 render "$TMP/maskable.svg" 512 "$PUBLIC/icon-maskable-512.png" opaque
 
 echo "→ In-app mark (the sheet alone)"
-crop 26 56 0 notile > "$PUBLIC/icon-mark.svg"
+crop 25 58 0 notile > "$PUBLIC/icon-mark.svg"
 
 echo "→ Written:"
 cd "$PUBLIC" && magick identify icon-512.png icon-192.png favicon-32.png \

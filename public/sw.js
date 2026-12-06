@@ -143,7 +143,17 @@ async function precache() {
     // runtime handler fill the rest in later. A rejected install would leave
     // the user with no worker at all, which is strictly worse.
   }
-  await Promise.all([...urls].map((u) => cache.add(u).catch(() => {})));
+  // The manifest's icons too, read from the manifest itself so their `?v=` tag
+  // (which changes with the artwork, see make-icons.sh) lives in one place.
+  try {
+    const res = await fetch("./manifest.webmanifest", { cache: "reload" });
+    for (const icon of (await res.json()).icons ?? []) urls.add(new URL(icon.src, res.url).href);
+  } catch {
+    // Same as above: the runtime handler fills these in later.
+  }
+  // `reload` skips the HTTP cache, so a new build's worker can't precache the
+  // previous build's manifest or icon left there by a visit minutes earlier.
+  await Promise.all([...urls].map((u) => cache.add(new Request(u, { cache: "reload" })).catch(() => {})));
 }
 
 self.addEventListener("install", (e) => {
@@ -232,7 +242,32 @@ self.addEventListener("fetch", (e) => {
     return;
   }
 
-  // Everything else same-origin (icons, the manifest): cache, but refresh in the
+  // The manifest: network first, cache when offline. It is how an installed app
+  // learns about a new icon or name, so a stale copy would hide that change
+  // from the browser's update check until some later launch.
+  if (url.pathname.endsWith(".webmanifest")) {
+    e.respondWith(
+      (async () => {
+        const cache = await caches.open(SHELL);
+        try {
+          // `no-cache` revalidates with the server, so the HTTP cache's ~10
+          // minutes can't hand an update check the manifest from before a deploy.
+          const res = await fetch(new Request(req, { cache: "no-cache" }));
+          if (res.ok) {
+            cache.put(req, res.clone());
+            return res;
+          }
+          // A 404 or 5xx mid-deploy: the cached copy is better than an error.
+          return (await cache.match(req)) ?? res;
+        } catch {
+          return (await cache.match(req)) ?? Response.error();
+        }
+      })(),
+    );
+    return;
+  }
+
+  // Everything else same-origin (icons): cache, but refresh in the
   // background so a changed icon isn't pinned for the life of the build.
   e.respondWith(
     (async () => {
