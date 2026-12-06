@@ -110,8 +110,8 @@ const book = (
  * manuscript entry per region even where the values match (Ray).
  */
 export const PRESETS: PagePreset[] = [
-  ms("ms-us", "Standard Manuscript Format (US)", false),
   ms("ms-ca", "Standard Manuscript Format (CA)", false),
+  ms("ms-us", "Standard Manuscript Format (US)", false),
   ms("ms-uk", "Standard Manuscript Format (UK)", true),
   ms("ms-ie", "Standard Manuscript Format (IE)", true),
   ms("ms-eu", "Standard Manuscript Format (EU)", true),
