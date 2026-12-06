@@ -7049,3 +7049,35 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
   "words a page"), and "double‑spaced" uses a non-breaking hyphen (U+2011) so
   it never splits across lines. `pages.test.ts` updated to match.
 - **Verified:** `npm test` 537, typecheck clean. Ray approved the look.
+
+### 2026-12-06 — App icon r13-6 and the wordmark step in the narrow toolbar
+
+- **Path here:** deb0ab9 shipped the folded-corner sheet (Option 2c) on a
+  sand tile. Ray found installed Chrome apps kept the old icon: since Chrome
+  144 an installed app re-downloads icons only when a manifest icon URL
+  changes. 29c7cbe moved the sheet onto an ink tile (2c-v3; the sand was too
+  faint in the macOS Dock) and gave the manifest's icon URLs a `?v=` tag, with
+  the worker fetching the manifest network-first and precaching the tagged
+  icons. File names stay as they were (Ray: no renames).
+- **224fbbc, the mark is r13-6:** a pen nib whose slit is a map pin, picked
+  by Ray from round 13. `BrandMark.tsx` draws it inline (`BrandMark` on the
+  toolbar, `NibMark` inside `AppIcon`), with colours from `.brand-tile` /
+  `.app-mark` in `index.css`: a dark tile with a paper nib in light theme, a
+  light tile with an ink nib in dark. `icon-mark.svg` is gone. `favicon.svg`
+  carries both marks and swaps by `prefers-color-scheme`.
+- **Dock:** an installed app's icon can't follow the system theme in any
+  browser (`color_scheme_dark` covers colours only), so `make-icons.sh` has
+  a one-line pick, `DOCK="r13-6D"` (Ray: "use dark mode tile then"). It
+  renders the PNGs, writes `?v=r13d` and sets the splash `background_color`
+  to the tile (`#f6f0e2`); `theme_color` is unchanged. The masters
+  (`art/icon-r13-6L.svg`, `art/icon-r13-6D.svg`) draw the band and slit as
+  filled rects, because ImageMagick's SVG renderer dropped those strokes.
+  `art/icon.svg` (2c-v3) stays for Android until it moves.
+- **Narrow toolbar:** after the commands go icon-only, the "Estoria"
+  wordmark hides and the nib stays (`sr-only`, so the name is still read),
+  and only then do File and Settings fold into More. `toolbarFit.ts` measures
+  the brand both ways (`brand` / `brand-icon`), so the decision still comes
+  from the measurer. Widening undoes it in reverse. In the browser at 1300 /
+  1000 / 940 / 860 (labels / icons / nib only / More), light and dark.
+- **Verified:** `npm test` 541, typecheck clean. Ray tested the resizing
+  locally, and both reviews passed.
