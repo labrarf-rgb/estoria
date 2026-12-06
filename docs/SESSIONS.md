@@ -6963,3 +6963,58 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
 - **Verified:** typecheck, full suite, build; every toolbar menu measured at
   95% under both scenes and solid on Plain; before and after screenshots.
   Not committed.
+
+### 2026-12-05 — Page count, built (branch `worktree-agent-a80b8cc89aad8e9e5`)
+
+- **Scope:** the approved round 4 mockup (`docs/pagecount/mockup/`) and every
+  PROJECT.md decision through the 2026-12-05 approval. Web only; Android
+  untouched (it keeps `pageSetup` as an unknown top-level key).
+- **Estimator:** `lib/pages.ts`, pure. Seventeen presets, Times AFM widths, no
+  calibration constant. Driven by `scanBlocks` (new in `lib/manuscript.ts`:
+  `parseBlocks` with source offsets, which `parseBlocks` now wraps), so block
+  *i* is the same block in View, the export and the estimate. Checked line for
+  line against the mockup's estimator on its sample prose: identical body lines
+  on all 17 formats. Where NOTES and the exporter differed, the exporter won,
+  since the format now defines the export: a chapter opens with its heading
+  **and** the empty paragraph after it (2 lines, NOTES said 1); kept line
+  breaks are unindented; list items are one indented paragraph each. Memoized
+  per (text, format, line breaks).
+- **Data:** optional top-level `pageSetup { show, preset, numbering }`, never
+  added by `normalizeDoc` when absent; known fields checked, others dropped;
+  an unknown preset id kept as written and read as CA. One `doc:pageSetup`
+  merge unit, compared with defaults filled in (so absent equals written
+  defaults). `takeOut` carries it to the new piece. Story-wide units 14 → 15.
+- **UI:** `countUnit` device pref (shell). `ui/CountSwap.tsx` (`Slot`: both
+  readings in one grid cell; `useCountUnit`). Toolbar stat, the chapter chip
+  (in both faces, since `ChapterMetaRow` is shared), the status bar, View
+  markers (`ProseChapter` `markers`, `data-print-skip`), Edit markers (mirror +
+  layer behind the transparent textarea), `PageSetupModal` (Settings, under
+  Background), and a Format line in Export's Manuscript tab.
+- **Export:** `buildDocx` reads the format. Manuscripts: only paper and margins
+  (A4 regions: 11906 × 16838, 1417 margins, tab 9072, header/footer 708), one
+  section, continuous numbering. Books: trim, mirror margins and
+  hyphenation (`settings.xml`), size, exact leading, justified body, 1.5 em
+  indent, a section per chapter with a centred folio (`footer1.xml`, none on
+  openers), `pgNumType` restart when chosen, sink, `* * *`, plain title page.
+- **Verified:** `npm test` 528 (new: `pages.test.ts` 21,
+  `manuscriptExport.test.ts` 17 including byte-for-byte hashes of the old
+  file for no setup / US / CA across 12 fixtures, 6 pageSetup cases in
+  `merge.test.ts`); typecheck clean; book .docx parts parse as XML. In the
+  in-app browser at 1440 × 900: toolbar, chip and status bar swaps move no
+  neighbour (measured); Edit markers sit in the blank line and the mirror's
+  height equals the textarea's; View markers and the top-of-scroll page;
+  Page setup in light, dark and Starry night (88% frame, 5px blur); Show
+  page details off restores the plain stat; Export's Format link opens Page
+  setup above it. Not opened in Word (no renderer here). Not committed.
+- **Review fixes (same day):** page estimates now run from text held until
+  typing pauses for 150ms (`useSettled`), not on every keystroke; the layout
+  cache is keyed by chapter, so typing replaces one entry; the caret is only
+  followed while pages show. A break deep inside a long paragraph or stanza
+  is marked on the line it falls on (Edit and View), never above the first
+  paragraph. Unknown fields inside `pageSetup` are kept as written. An
+  anthology's section heading is its own one-page section in a book .docx,
+  so the piece after it has no folio on its opener, and the estimate counts
+  that page. The Page setup sheet shrinks to fit for Coffee Table. Edit's
+  marker layer now renders after the textarea, so its scroll listener binds
+  when both mount together (it didn't before). `npm test` 533, typecheck
+  clean. Not committed.

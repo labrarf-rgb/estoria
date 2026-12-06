@@ -1,9 +1,10 @@
-import { useMemo, useRef } from "react";
+import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useStore } from "@/store/useStore";
 import { inlineTokens, type InlineToken } from "@/lib/inline";
 import { parseBlocks, taskItem, type Block } from "@/lib/manuscript";
 import { pieceLineBreaks } from "@/lib/anthology";
 import type { Chapter } from "@/types";
+import type { PageMark } from "@/lib/pages";
 
 /**
  * One chapter's prose, rendered as markdown.
@@ -23,7 +24,17 @@ export function ProseChapter({
   width,
   maxWidth = 660,
   onOpen,
+  markers,
+  pageOffset = 0,
 }: {
+  /**
+   * Estimated page breaks (`lib/pages.ts` `markerSlots`): block index → the
+   * marks at or in that block. Passed only by the editor's View; the timeline
+   * reads without them. Screen only: never printed, so Print/PDF is unchanged.
+   */
+  markers?: Map<number, PageMark[]>;
+  /** Added to each marker's page for the label (Continuous numbering). */
+  pageOffset?: number;
   ch: Chapter;
   width?: number;
   /**
@@ -99,10 +110,105 @@ export function ProseChapter({
           : undefined
       }
     >
-      {blocks.map((b, i) => (
-        <BlockView key={i} block={b} keepLines={keepLines} />
+      {blocks.map((b, i) => {
+        const list = markers?.get(i) ?? [];
+        const edge = list.find((m) => !m.inside);
+        const inside = list.filter((m) => m.inside);
+        const view = <BlockView block={b} keepLines={keepLines} />;
+        return (
+          <Fragment key={i}>
+            {edge && <PageMarker n={edge.page} label={edge.page + pageOffset} />}
+            {inside.length ? (
+              <MarkedBlock marks={inside} pageOffset={pageOffset}>
+                {view}
+              </MarkedBlock>
+            ) : (
+              view
+            )}
+          </Fragment>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * An estimated page break: a hairline and "p. N" in the gap between two
+ * paragraphs. The editor's Edit mode draws the same one (`EditPageMarkers`).
+ * `data-page` is the page within the chapter, for the status bar's reading of
+ * the page at the top of the scroll.
+ */
+export function PageMarker({ n, label }: { n: number; label: number }) {
+  return (
+    <div
+      data-print-skip
+      data-page={n}
+      role="separator"
+      aria-label={`Page ${label}`}
+      className="mb-[16px] mt-[2px] flex items-center gap-[10px]"
+    >
+      <PageMarkerFace label={label} />
+    </div>
+  );
+}
+
+/**
+ * A block with page breaks inside it (a paragraph or stanza that runs past a
+ * page): each marker on the boundary between two of its lines, the one the
+ * estimate puts the break on, measured off the rendered block. The wrapper has
+ * no box of its own, so the block's margins and spacing are as they were.
+ */
+function MarkedBlock({ marks, pageOffset, children }: { marks: PageMark[]; pageOffset: number; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [tops, setTops] = useState<number[]>([]);
+  useLayoutEffect(() => {
+    const box = ref.current;
+    if (!box) return;
+    const measure = () => {
+      const el = (box.firstElementChild as HTMLElement | null) ?? box;
+      const lh = parseFloat(getComputedStyle(el).lineHeight) || 0;
+      const h = box.offsetHeight;
+      const lines = lh > 0 ? Math.max(1, Math.round(h / lh)) : 1;
+      setTops(
+        marks.map((m) =>
+          lh > 0 ? Math.min(lines - 1, Math.max(1, Math.round(m.frac * lines))) * lh : m.frac * h
+        )
+      );
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(box);
+    return () => ro.disconnect();
+  }, [marks]);
+  return (
+    <div ref={ref} className="relative">
+      {children}
+      {marks.map((m, i) => (
+        <div
+          key={m.page}
+          data-print-skip
+          data-page={m.page}
+          role="separator"
+          aria-label={`Page ${m.page + pageOffset}`}
+          className="pointer-events-none absolute inset-x-0 flex h-0 items-center gap-[10px]"
+          style={{ top: tops[i] ?? 0 }}
+        >
+          <PageMarkerFace label={m.page + pageOffset} />
+        </div>
       ))}
     </div>
+  );
+}
+
+/** The marker's look, shared with Edit's layer so the two cannot drift. */
+export function PageMarkerFace({ label }: { label: number }) {
+  return (
+    <>
+      <span aria-hidden className="h-0 flex-1 border-t border-line opacity-80" />
+      <span aria-hidden className="font-mono text-[10px] font-medium tracking-[0.02em] text-faint">
+        p. {label}
+      </span>
+    </>
   );
 }
 

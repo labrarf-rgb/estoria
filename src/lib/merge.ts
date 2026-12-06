@@ -238,6 +238,7 @@ export function mergeDocs(
     savedCopy: mine.savedCopy,
   };
   let keepLineBreaks = mine.keepLineBreaks;
+  let pageSetup = mine.pageSetup;
   let relationships = mine.relationships ?? [];
   let relationshipKinds = mine.relationshipKinds;
   let relationshipLayout = mine.relationshipLayout;
@@ -330,6 +331,9 @@ export function mergeDocs(
           break;
         case "lineBreaks":
           keepLineBreaks = theirs.keepLineBreaks;
+          break;
+        case "pageSetup":
+          pageSetup = theirs.pageSetup;
           break;
         case "charOrder":
           takeOrder.characters = true;
@@ -477,6 +481,7 @@ export function mergeDocs(
     bookLinks,
     ...form,
     keepLineBreaks,
+    pageSetup,
     relationships,
     relationshipKinds,
     relationshipLayout,
@@ -490,6 +495,7 @@ export function mergeDocs(
     "grownInto",
     "savedCopy",
     "keepLineBreaks",
+    "pageSetup",
     "relationships",
     "relationshipKinds",
     "relationshipLayout",

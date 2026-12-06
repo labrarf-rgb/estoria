@@ -28,6 +28,7 @@ import { DriveChooserModal } from "@/components/modals/DriveChooserModal";
 import { startDriveRuntime } from "@/lib/driveSession";
 import { AboutModal } from "@/components/modals/AboutModal";
 import { AuthorModal } from "@/components/modals/AuthorModal";
+import { PageSetupModal } from "@/components/modals/PageSetupModal";
 import { PaceModal } from "@/components/modals/PaceModal";
 import { InstallModal } from "@/components/modals/InstallModal";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -136,6 +137,7 @@ export function App() {
       <DriveChooserModal />
       <AboutModal />
       <AuthorModal />
+      <PageSetupModal />
       <PaceModal />
       <InstallModal />
       <ConfirmDialog />

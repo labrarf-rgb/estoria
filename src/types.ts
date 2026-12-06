@@ -360,6 +360,25 @@ export interface Chapter {
   refs: PinnedRef[];
 }
 
+/** Page numbers that start again at 1 in each chapter, or run on through the book. */
+export type PageNumbering = "chapter" | "book";
+
+/**
+ * A project's page setup, as stored (`StoryDoc.pageSetup`). Every field is
+ * optional; `pageSetupOf` in `lib/pages.ts` fills in the defaults. `preset` is
+ * kept as written even when this app does not know it (a format added by a
+ * newer version), and read as the default.
+ */
+export interface PageSetup {
+  /** Show page counts and markers. Absent means shown. */
+  show?: boolean;
+  /** A format id from `PRESETS` in `lib/pages.ts`. */
+  preset?: string;
+  numbering?: PageNumbering;
+  /** Fields a newer app writes, kept as written so a round trip doesn't lose them. */
+  [extra: string]: unknown;
+}
+
 /**
  * What standard manuscript format puts at the top left of a title page. Every
  * field is optional; a missing one is simply left off the page.
@@ -445,6 +464,15 @@ export interface StoryDoc {
    * the reading view and every manuscript export.
    */
   keepLineBreaks?: boolean;
+  /**
+   * Page setup: the format the project's pages are estimated in and the .docx
+   * is laid out in (`lib/pages.ts`). Optional and written only once the writer
+   * changes something, so a file without it reads as the defaults (Standard
+   * Manuscript Format (CA), restart each chapter, page details shown) and an
+   * old file is byte-for-byte unchanged until then. Top level, so the Android
+   * app keeps it through its unknown-key passthrough.
+   */
+  pageSetup?: PageSetup;
   /**
    * Set only on a **saved copy**: the project as it was just before it changed
    * form, kept so the change can be walked back by opening the copy. A saved

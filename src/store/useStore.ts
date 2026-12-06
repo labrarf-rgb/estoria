@@ -13,6 +13,7 @@ import {
   type GrownInto,
   type PaceLog,
   type PaceSettings,
+  type PageSetup,
   type PieceKind,
   type RefKind,
   type Relationship,
@@ -63,6 +64,7 @@ import { reconcileIncoming } from "@/lib/join";
 import { isCharacterEmpty, isWorldEntryEmpty, pruneEmptyEntries } from "@/lib/prune";
 import { uid } from "@/lib/ids";
 import { syncChapterWords, withManuscript, withoutProse } from "@/lib/manuscript";
+import { pageSetupOf } from "@/lib/pages";
 import {
   addWords,
   deviceId,
@@ -143,6 +145,9 @@ export type ChapterTab = "chars" | "world" | "notes" | "refs";
  * wants to say so once per chapter.
  */
 export type ChapterMode = "map" | "manuscript";
+
+/** What the toolbar stat and the chapter count show (see `countUnit`). */
+export type CountUnit = "words" | "pages";
 
 /** Expandable textarea surfaces whose tall/short state is remembered (global). */
 export type TextareaKey = "storyNotes" | "chapterNotes" | "worldDesc" | "worldNotes";
@@ -256,6 +261,15 @@ interface UiState {
    */
   beatRailHidden: boolean;
   /**
+   * Words or pages: what the toolbar's stat and the chapter's count show. One
+   * device pref for both (Ray, round 2), saved in the shell beside the theme,
+   * never in the document. Read as words while the project's page details are
+   * off (`pageSetup.show`), so the choice comes back when they go on.
+   */
+  countUnit: CountUnit;
+  /** Page setup (`PageSetupModal`), opened from Settings. */
+  showPageSetup: boolean;
+  /**
    * The prose as it was before the last reconciliation, for a single undo.
    * `previous` is `undefined` when the chapter had never been written in — that
    * is a real state to go back to, and pulling text in from another version is
@@ -365,6 +379,14 @@ interface StoreState extends UiState {
   /** Change what a single piece is (a label: wording and a few defaults). */
   setPieceKind: (kind: PieceKind) => void;
   setKeepLineBreaks: (keep: boolean) => void;
+  /**
+   * Change this project's page setup (`lib/pages.ts`). Writes the whole setup,
+   * defaults filled in, the first time anything changes; until then the file
+   * has no `pageSetup` at all.
+   */
+  setPageSetup: (patch: Partial<Pick<PageSetup, "show" | "preset" | "numbering">>) => void;
+  /** Words ↔ pages, for the toolbar stat and the chapter count together. */
+  toggleCountUnit: () => void;
   /** Piece → book. Saves a copy first. */
   expandIntoBook: (grownInto: GrownInto) => void;
   /** Standalone book → piece. Saves a copy first. */
@@ -637,7 +659,8 @@ export type PanelKey =
   | "showAbout"
   | "showInstall"
   | "showAuthor"
-  | "showPace";
+  | "showPace"
+  | "showPageSetup";
 
 const ZOOM_MIN = 0.34;
 const ZOOM_MAX = 1.8;
@@ -945,6 +968,8 @@ const initialUi: UiState = {
   chapterMode: "map",
   textareaExpanded: { storyNotes: false, chapterNotes: false, worldDesc: false, worldNotes: false },
   beatRailHidden: false,
+  countUnit: "words",
+  showPageSetup: false,
   manuscriptUndo: null,
   savedNotice: null,
   pendingSections: [],
@@ -1120,6 +1145,24 @@ export const useStore = create<StoreState>()(
 
       setKeepLineBreaks: (keep) =>
         set((s) => ({ doc: { ...s.doc, keepLineBreaks: keep ? true : undefined } })),
+      setPageSetup: (patch) =>
+        set((s) => {
+          const cur = pageSetupOf(s.doc);
+          const next: PageSetup = {
+            // A newer app's fields ride along untouched.
+            ...s.doc.pageSetup,
+            show: patch.show ?? cur.show,
+            // As written, so a format only a newer app knows is not overwritten by a show toggle.
+            preset: patch.preset ?? s.doc.pageSetup?.preset ?? cur.preset.id,
+            numbering: patch.numbering ?? cur.numbering,
+          };
+          // Compared with what is in effect, so re-picking the current choice leaves an old file untouched.
+          const was = s.doc.pageSetup;
+          const curPreset = was?.preset ?? cur.preset.id;
+          if (next.show === cur.show && next.preset === curPreset && next.numbering === cur.numbering) return s;
+          return { doc: { ...s.doc, pageSetup: next } };
+        }),
+      toggleCountUnit: () => set((s) => ({ countUnit: s.countUnit === "pages" ? "words" : "pages" })),
 
       expandIntoBook: (grownInto) => {
         const before = get().doc;
@@ -3107,6 +3150,7 @@ export const useStore = create<StoreState>()(
         chapterMode: s.chapterMode,
         textareaExpanded: s.textareaExpanded,
         beatRailHidden: s.beatRailHidden,
+        countUnit: s.countUnit,
       }),
       // zustand's default merge (stored state over the defaults), less the
       // retired prefs.
@@ -3117,6 +3161,8 @@ export const useStore = create<StoreState>()(
         // Auto the stored theme may be stale (a reload across 6:00 or 18:00),
         // so the clock decides it before the first paint.
         const look = readLookPrefs(p);
+        // Read defensively, like the look prefs: anything but "pages" is words.
+        p.countUnit = p.countUnit === "pages" ? "pages" : "words";
         const merged = { ...current, ...p, ...look } as StoreState;
         return look.themeMode === "auto" ? { ...merged, theme: autoTheme(new Date()) } : merged;
       },

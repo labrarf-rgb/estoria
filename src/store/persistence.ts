@@ -20,6 +20,7 @@ import {
 import { resolveMainDraftId } from "@/lib/drafts";
 import { readContact } from "@/lib/author";
 import { syncChapterWords } from "@/lib/manuscript";
+import { readPageSetup } from "@/lib/pages";
 import {
   payloadStoreAvailable,
   projectOf,
@@ -1657,6 +1658,9 @@ export function normalizeDoc(raw: unknown): StoryDoc {
       : {}),
     ...(d.grownInto === "work" || d.grownInto === "collection" ? { grownInto: d.grownInto } : {}),
     ...(d.keepLineBreaks === true ? { keepLineBreaks: true } : {}),
+    // Page setup (`lib/pages.ts`). Never filled in when absent: a file without
+    // it reads as the defaults and stays byte-for-byte as it was.
+    ...(readPageSetup(d.pageSetup) ? { pageSetup: readPageSetup(d.pageSetup) } : {}),
     ...(d.savedCopy && typeof d.savedCopy === "object" && typeof d.savedCopy.savedAt === "string"
       ? { savedCopy: d.savedCopy }
       : {}),

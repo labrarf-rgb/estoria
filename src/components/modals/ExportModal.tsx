@@ -12,6 +12,7 @@ import {
 import { downloadProjectFile, slugify } from "@/store/persistence";
 import { countParts, isPiece } from "@/lib/piece";
 import { authorOf, bylineOf, contactLines } from "@/lib/author";
+import { pageSetupOf } from "@/lib/pages";
 
 /**
  * Two exports, kept apart on purpose.
@@ -58,6 +59,8 @@ export function ExportModal() {
   const author = authorOf(doc);
   const byline = bylineOf(author);
   const contactCount = contactLines(author).length - (author.legalName || author.byline ? 1 : 0);
+  // The Page setup format sets the .docx (`lib/pages.ts`).
+  const format = pageSetupOf(doc).preset;
 
   const copy = (text: string) => {
     navigator.clipboard?.writeText(text).catch(() => {});
@@ -79,7 +82,9 @@ export function ExportModal() {
             <div className="mt-[3px] text-[12px] font-medium text-soft">
               {tab === "map"
                 ? "Your story map: chapters become notes, characters become [[wikilinks]], ready for an Obsidian vault. Or save the whole project as a file."
-                : "Your writing, laid out for someone to read. Standard manuscript format is what agents and beta readers expect."}
+                : format.group === "ms"
+                  ? "Your writing, laid out for someone to read. Standard manuscript format is what agents and beta readers expect."
+                  : `Your writing, laid out for someone to read, as a ${format.label} interior.`}
             </div>
           </div>
           <CloseButton onClick={close} />
@@ -118,9 +123,33 @@ export function ExportModal() {
           </pre>
         )}
 
+        {/* Which format the .docx is laid out in. A quiet line in the Author
+            row's style, with a link rather than a button so it stays quieter
+            than Author's Edit. Shown with page details off too: the format
+            still sets the file. */}
         {tab === "manuscript" && (
           <div className="flex items-center gap-[10px] border-t border-rule px-[24px] py-[10px]">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-faint">
+            <span className="min-w-[52px] text-[11px] font-semibold uppercase tracking-wider text-faint">
+              Format
+            </span>
+            <span className="min-w-0 flex-1 truncate text-[13px] text-ink">
+              {format.label}
+              <span className="text-faint">
+                {" "}· change in{" "}
+                <button
+                  onClick={() => setPanel("showPageSetup", true)}
+                  className="text-faint underline decoration-dotted underline-offset-[3px] hover:text-soft"
+                >
+                  Settings › Page setup
+                </button>
+              </span>
+            </span>
+          </div>
+        )}
+
+        {tab === "manuscript" && (
+          <div className="flex items-center gap-[10px] border-t border-rule px-[24px] py-[10px]">
+            <span className="min-w-[52px] text-[11px] font-semibold uppercase tracking-wider text-faint">
               Author
             </span>
             <span className={`min-w-0 flex-1 truncate text-[13px] ${byline ? "text-ink" : "text-faint"}`}>
@@ -181,7 +210,11 @@ export function ExportModal() {
                   )
                 }
                 className="rounded-[9px] bg-ink px-4 py-[9px] text-[13px] font-semibold text-bg disabled:opacity-40"
-                title="Double spaced, 12pt, indented, # scene breaks, title page and running header"
+                title={
+                  format.group === "ms"
+                    ? "Double spaced, 12pt, indented, # scene breaks, title page and running header"
+                    : `${format.paper}, ${format.size}/${+(format.size * format.lead).toFixed(1)} pt Times New Roman, justified, each chapter on a new page`
+                }
               >
                 Download .docx
               </button>

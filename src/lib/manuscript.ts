@@ -40,12 +40,43 @@ const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
  * actually types, and stops well short of tables and reference links.
  */
 export function parseBlocks(text: string): Block[] {
-  const out: Block[] = [];
-  const lines = text.split("\n");
-  let para: string[] = [];
+  return scanBlocks(text).map((s) => s.block);
+}
 
-  const flush = () => {
-    if (para.length) out.push({ kind: "p", text: para.join("\n") });
+/**
+ * One block and where it sits in the source: `start` is the offset of its first
+ * character, `end` the offset just past its last line's last character, and
+ * `lines` the offset where each of its source lines starts.
+ */
+export interface BlockSpan {
+  block: Block;
+  start: number;
+  end: number;
+  lines: number[];
+}
+
+/**
+ * `parseBlocks`, with source offsets. The one parser behind the reading view,
+ * the exports and the page estimate (`lib/pages.ts`), so block `i` is the same
+ * block in all of them: a page marker the estimate puts before block 5 lands
+ * before the fifth thing View draws.
+ */
+export function scanBlocks(text: string): BlockSpan[] {
+  const out: BlockSpan[] = [];
+  const lines = text.split("\n");
+  const at: number[] = [];
+  for (let i = 0, off = 0; i < lines.length; off += lines[i].length + 1, i++) at.push(off);
+  const span = (block: Block, from: number, to: number): BlockSpan => ({
+    block,
+    start: at[from],
+    end: at[to] + lines[to].length,
+    lines: at.slice(from, to + 1),
+  });
+  let para: string[] = [];
+  let paraFrom = -1;
+
+  const flush = (to: number) => {
+    if (para.length) out.push(span({ kind: "p", text: para.join("\n") }, paraFrom, to));
     para = [];
   };
 
@@ -53,45 +84,56 @@ export function parseBlocks(text: string): Block[] {
     const line = lines[i];
 
     if (!line.trim()) {
-      flush();
+      flush(i - 1);
       continue;
     }
     if (RULE.test(line)) {
-      flush();
-      out.push({ kind: "hr" });
+      flush(i - 1);
+      out.push(span({ kind: "hr" }, i, i));
       continue;
     }
     const h = line.match(HEADING);
     if (h) {
-      flush();
-      out.push({ kind: "h", level: h[1].length, text: h[2] });
+      flush(i - 1);
+      out.push(span({ kind: "h", level: h[1].length, text: h[2] }, i, i));
       continue;
     }
     if (QUOTE.test(line)) {
-      flush();
+      flush(i - 1);
+      const from = i;
       const parts = [line.match(QUOTE)![1]];
       while (i + 1 < lines.length && QUOTE.test(lines[i + 1])) {
         parts.push(lines[++i].match(QUOTE)![1]);
       }
-      out.push({ kind: "quote", text: parts.join("\n") });
+      out.push(span({ kind: "quote", text: parts.join("\n") }, from, i));
       continue;
     }
     const isBullet = BULLET.test(line);
     const isNumber = !isBullet && NUMBER.test(line);
     if (isBullet || isNumber) {
-      flush();
+      flush(i - 1);
+      const from = i;
       const re = isBullet ? BULLET : NUMBER;
       const items = [line.match(re)![1]];
       while (i + 1 < lines.length && re.test(lines[i + 1])) items.push(lines[++i].match(re)![1]);
-      out.push({ kind: isBullet ? "ul" : "ol", items });
+      out.push(span({ kind: isBullet ? "ul" : "ol", items }, from, i));
       continue;
     }
     // A single newline inside a paragraph is a soft wrap, exactly as markdown
     // says, so consecutive lines join rather than starting something new.
+    if (!para.length) paraFrom = i;
     para.push(line.trim());
   }
-  flush();
+  flush(lines.length - 1);
   return out;
+}
+
+/** How far into a source line its block's markup runs (`# `, `> `, `- `, `1. `). */
+export function markupPrefix(kind: Block["kind"], line: string): number {
+  const re = kind === "h" ? HEADING : kind === "quote" ? QUOTE : kind === "ul" ? BULLET : kind === "ol" ? NUMBER : null;
+  if (!re) return 0;
+  const m = line.match(re);
+  return m ? line.length - m[m.length - 1].length : 0;
 }
 
 

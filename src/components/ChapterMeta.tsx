@@ -1,8 +1,10 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { useStore } from "@/store/useStore";
 import { hasProse } from "@/lib/manuscript";
 import type { Chapter, ChapterStatus } from "@/types";
-import { pieceNouns } from "@/lib/anthology";
+import { pieceLineBreaks, pieceNouns } from "@/lib/anthology";
+import { layoutChapter } from "@/lib/pages";
+import { Slot, useCountUnit, useSettled } from "@/components/ui/CountSwap";
 
 const STATUSES: { value: ChapterStatus; label: string }[] = [
   { value: "idea", label: "Idea" },
@@ -41,6 +43,28 @@ export function ChapterMetaRow({
   // Does this chapter's count come from its prose rather than from the keyboard?
   const counted = hasProse(ch.manuscript);
 
+  const { setup, unit, toggle: toggleUnit } = useCountUnit();
+  const keepLines = pieceLineBreaks(doc, ch);
+  // From the text as of the last pause in typing, not every keystroke.
+  const pageText = useSettled(ch.manuscript ?? "", setup.show, ch.id);
+  const pages = useMemo(
+    () => (setup.show && counted ? layoutChapter(pageText, setup.preset, keepLines, ch.id).pages : 0),
+    [setup.show, setup.preset, counted, pageText, keepLines, ch.id]
+  );
+  const chip = "flex items-center gap-[5px] rounded-lg bg-chip px-[8px] py-[3px]";
+  const num = "font-mono text-[12px] font-medium text-ink";
+  const unitCls = "font-mono text-[11px] font-medium text-soft";
+  const plannedInput = (
+    <input
+      type="number"
+      min={0}
+      value={ch.words}
+      onChange={(e) => patchChapter(ch.id, { words: Math.max(0, parseInt(e.target.value, 10) || 0) })}
+      className="w-[56px] bg-transparent text-right font-mono text-[12px] font-medium text-ink outline-none [appearance:textfield]"
+      title="Words so far. Once you write, this is counted for you."
+    />
+  );
+
   return (
     <div className="mt-[11px] flex flex-wrap items-center gap-[10px]">
       {/* A single piece leads with what it is. */}
@@ -48,29 +72,66 @@ export function ChapterMetaRow({
       {/* Counted, not typed, once the chapter has prose — so the field stops
           being editable rather than silently ignoring edits. A chapter with
           nothing written keeps the hand-typed estimate it has always had. */}
+      {/* With page details on, the count swaps words and pages on a click
+          (one device pref with the toolbar's). Both readings share a slot as
+          wide as the wider, so Target and the rest never move. With them off,
+          this is exactly the chip it always was. */}
       {counted ? (
-        <span
-          className="flex items-center gap-[5px] rounded-lg bg-chip px-[8px] py-[3px]"
-          title="Counted from the manuscript, and updated as you write."
-        >
-          <span className="font-mono text-[12px] font-medium text-ink">
-            {ch.words.toLocaleString()}
+        setup.show ? (
+          <button
+            onClick={toggleUnit}
+            title={unit === "pages" ? "Click to show words" : "Click to show pages"}
+            className={`${chip} cursor-pointer transition-[background-color,box-shadow] duration-200 hover:bg-card hover:shadow-[inset_0_0_0_1px_var(--rule)]`}
+          >
+            <Slot on={unit === "pages" ? 1 : 0} itemClassName="inline-flex items-baseline gap-[5px]">
+              {[
+                <>
+                  <span className={num}>{ch.words.toLocaleString()}</span>
+                  <span className={unitCls}>words</span>
+                </>,
+                <>
+                  <span className={num}>~{pages.toLocaleString()}</span>
+                  <span className={unitCls}>{pages === 1 ? "page" : "pages"}</span>
+                </>,
+              ]}
+            </Slot>
+          </button>
+        ) : (
+          <span className={chip} title="Counted from the manuscript, and updated as you write.">
+            <span className={num}>{ch.words.toLocaleString()}</span>
+            <span className={unitCls}>words</span>
           </span>
-          <span className="font-mono text-[11px] font-medium text-soft">words</span>
-        </span>
+        )
+      ) : setup.show ? (
+        // Nothing written: the planned-words input as always, with its
+        // "words" label as the way to pages; in pages, 0 pages, plainly.
+        <Slot on={unit === "pages" ? 1 : 0}>
+          {[
+            <label key="w" className={chip}>
+              {plannedInput}
+              <button
+                onClick={toggleUnit}
+                title="Click to show pages"
+                className={`${unitCls} cursor-pointer hover:text-ink`}
+              >
+                words
+              </button>
+            </label>,
+            <button
+              key="p"
+              onClick={toggleUnit}
+              title="Click to show words"
+              className={`${chip} cursor-pointer transition-[background-color,box-shadow] duration-200 hover:bg-card hover:shadow-[inset_0_0_0_1px_var(--rule)]`}
+            >
+              <span className={num}>0</span>
+              <span className={unitCls}>pages</span>
+            </button>,
+          ]}
+        </Slot>
       ) : (
-        <label className="flex items-center gap-[5px] rounded-lg bg-chip px-[8px] py-[3px]">
-          <input
-            type="number"
-            min={0}
-            value={ch.words}
-            onChange={(e) =>
-              patchChapter(ch.id, { words: Math.max(0, parseInt(e.target.value, 10) || 0) })
-            }
-            className="w-[56px] bg-transparent text-right font-mono text-[12px] font-medium text-ink outline-none [appearance:textfield]"
-            title="Words so far. Once you write, this is counted for you."
-          />
-          <span className="font-mono text-[11px] font-medium text-soft">words</span>
+        <label className={chip}>
+          {plannedInput}
+          <span className={unitCls}>words</span>
         </label>
       )}
 

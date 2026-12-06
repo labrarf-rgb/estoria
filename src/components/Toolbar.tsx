@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useStore } from "@/store/useStore";
 import { countWords, shortCount } from "@/lib/manuscript";
 import { Popover } from "@/components/ui/Popover";
@@ -11,6 +11,8 @@ import { canCollapse, countParts, formLabel, isPiece } from "@/lib/piece";
 import { canMakeAnthology, isAnthology } from "@/lib/anthology";
 import { FULL, fitToolbar, sameFit, type Fit, type FoldKey } from "@/lib/toolbarFit";
 import { LookSettings } from "@/components/LookSettings";
+import { Slot, useCountUnit, useSettled } from "@/components/ui/CountSwap";
+import { bookPages, pagesLabel } from "@/lib/pages";
 
 /** Which page of the More menu is showing: its own items, or File / Settings inside it. */
 type MoreLevel = "top" | "file" | "settings";
@@ -193,12 +195,55 @@ export function Toolbar() {
   // The book timeline is a scrolling surface with no camera, so a zoom readout
   // there would report a number that controls nothing.
   const showZoom = !noBoard && !onSeriesMap && view !== "timeline";
-  const wordStat = words >= 1000 ? `${(words / 1000).toFixed(1).replace(/\.0$/, "")}k words` : `${words} words`;
-  const bookStat = piece
-    ? `${formLabel(doc)} · ${wordStat} · ${countParts(doc, doc.chapters[0]?.scenes.length ?? 0)}`
-    : anth
-      ? `Anthology · ${wordStat} · ${doc.chapters.length} ${doc.chapters.length === 1 ? "piece" : "pieces"}`
-      : `${formLabel(doc) ? `${formLabel(doc)} · ` : ""}${wordStat} · ${doc.chapters.length} chapters`;
+  const wordText = words >= 1000 ? `${(words / 1000).toFixed(1).replace(/\.0$/, "")}k words` : `${words} words`;
+  /*
+   * Words or pages (Ray, round 1): click the count to swap. Both readings sit
+   * in one slot as wide as the wider (`Slot`), and the measurer below renders
+   * the same slot, so the chapter count and the version button never move and
+   * the bar never refolds when it swaps. With page details off this is today's
+   * plain text: no button, no title. Pages count written chapters only.
+   */
+  const { setup: pageSetup, unit, toggle: toggleUnit } = useCountUnit();
+  // From the chapters as of the last pause in typing, not every keystroke.
+  const pageChapters = useSettled(doc.chapters, pageSetup.show, doc.id);
+  const totalPages = useMemo(
+    () =>
+      pageSetup.show
+        ? bookPages({ form: doc.form, chapters: pageChapters, keepLineBreaks: doc.keepLineBreaks }, pageSetup.preset)
+            .total
+        : 0,
+    [pageSetup.show, pageSetup.preset, pageChapters, doc.form, doc.keepLineBreaks]
+  );
+  const wordStat: ReactNode = pageSetup.show ? (
+    <button
+      onClick={toggleUnit}
+      title={unit === "pages" ? "Click to show words" : "Click to show pages"}
+      className="group cursor-pointer"
+    >
+      <Slot
+        on={unit === "pages" ? 1 : 0}
+        itemClassName="decoration-dotted underline-offset-2 group-hover:text-ink group-hover:underline"
+      >
+        {[wordText, pagesLabel(totalPages)]}
+      </Slot>
+    </button>
+  ) : (
+    wordText
+  );
+  const bookStat = piece ? (
+    <>
+      {formLabel(doc)} · {wordStat} · {countParts(doc, doc.chapters[0]?.scenes.length ?? 0)}
+    </>
+  ) : anth ? (
+    <>
+      Anthology · {wordStat} · {doc.chapters.length} {doc.chapters.length === 1 ? "piece" : "pieces"}
+    </>
+  ) : (
+    <>
+      {formLabel(doc) ? `${formLabel(doc)} · ` : ""}
+      {wordStat} · {doc.chapters.length} chapters
+    </>
+  );
 
   const seg = "px-3 py-[6px] rounded-[7px] text-[12px] font-medium cursor-pointer whitespace-nowrap";
   const segOn = `${seg} bg-card text-ink`;
@@ -586,6 +631,16 @@ export function Toolbar() {
       )}
       {/* Theme (Light / Dark / Auto) and Background (the scene). */}
       <LookSettings />
+      {/* The one per-project row in a menu of device prefs, so it names the
+          project's format. Opens the Page setup dialog. */}
+      <MenuItem
+        title="Page setup"
+        sub={pageSetup.preset.label}
+        onClick={() => {
+          done();
+          setPanel("showPageSetup", true);
+        }}
+      />
       {/* Where this device backs up: connect Google Drive, or change or disconnect it. */}
       {driveAvailableHere() && (
         <MenuItem

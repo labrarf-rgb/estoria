@@ -74,7 +74,7 @@ describe("diffDocs: form and line breaks", () => {
   it("counts the two new units in the total", () => {
     const doc = makeDoc();
     expect(diffDocs(doc, { ...doc, keepLineBreaks: true }).total).toBe(
-      1 /* chapter */ + 1 /* book */ + 14 /* story-wide units */
+      1 /* chapter */ + 1 /* book */ + 15 /* story-wide units */
     );
   });
 });
@@ -135,5 +135,74 @@ describe("mergeDocs: author details alongside the project rows", () => {
     expect(taken.authorContact).toEqual({ legalName: "Bea Writer", phone: "555-0100" });
     expect(taken.kind).toBe("poem");
     expect(taken.keepLineBreaks).toBe(true);
+  });
+});
+
+describe("pageSetup: file round trip, compare and merge", () => {
+  it("adds nothing to a file without it", () => {
+    const doc = makeDoc();
+    expect("pageSetup" in doc).toBe(false);
+    expect(JSON.stringify(doc)).not.toContain("pageSetup");
+    // Written and read back, still nothing.
+    expect("pageSetup" in normalizeDoc(JSON.parse(JSON.stringify(doc)))).toBe(false);
+  });
+
+  it("round-trips through a file, keeping a newer app's fields inside it", () => {
+    const raw = {
+      id: "p1",
+      projectTitle: "My Story",
+      chapters: [{ id: "c1", title: "Arrival", scenes: ["She lands."] }],
+      pageSetup: { show: false, preset: "trade", numbering: "book", gutterColour: "red", bleed: { mm: 3 } },
+      somethingAndroidAdded: { a: 1 },
+    };
+    const doc = normalizeDoc(raw);
+    expect(doc.pageSetup).toEqual({
+      show: false,
+      preset: "trade",
+      numbering: "book",
+      gutterColour: "red",
+      bleed: { mm: 3 },
+    });
+    // Outside it, the document's own whitelist still applies.
+    expect("somethingAndroidAdded" in doc).toBe(false);
+    const again = normalizeDoc(JSON.parse(JSON.stringify(doc)));
+    expect(again.pageSetup).toEqual(doc.pageSetup);
+    expect(again).toEqual(doc);
+  });
+
+  it("keeps a format id this version doesn't know, so a newer app's choice survives", () => {
+    const doc = makeDoc({ pageSetup: { preset: "ms-de-normseite" } });
+    expect(normalizeDoc(JSON.parse(JSON.stringify(doc))).pageSetup).toEqual({ preset: "ms-de-normseite" });
+  });
+
+  it("shows one Page setup row when it differs, and none for absent against written defaults", () => {
+    const mine = makeDoc();
+    expect(keysOf(mine, makeDoc({ pageSetup: { preset: "trade" } }))).toEqual(["doc:pageSetup"]);
+    expect(keysOf(mine, makeDoc({ pageSetup: { show: true, preset: "ms-ca", numbering: "chapter" } }))).toEqual([]);
+    expect(keysOf(mine, makeDoc({ pageSetup: { preset: "from-a-newer-app" } }))).toEqual(["doc:pageSetup"]);
+    const row = diffDocs(mine, makeDoc({ pageSetup: { preset: "trade", numbering: "book" } })).sections[0].items[0];
+    expect(row.name).toBe("Page setup");
+    expect(row.detail).toEqual([
+      { label: "format", mine: "Standard Manuscript Format (CA)", theirs: "Trade Paperback" },
+      { label: "page numbering", mine: "restart each chapter", theirs: "continuous" },
+    ]);
+  });
+
+  it("keeps this copy's setup by default and takes the file's when chosen", () => {
+    const mine = makeDoc({ pageSetup: { preset: "digest" } });
+    const theirs = makeDoc({ pageSetup: { preset: "trade", show: false } });
+    const diff = diffDocs(mine, theirs);
+    expect(mergeDocs(mine, theirs, diff, {}).doc.pageSetup).toEqual({ preset: "digest" });
+    expect(mergeDocs(mine, theirs, diff, { "doc:pageSetup": "theirs" }).doc.pageSetup).toEqual({
+      preset: "trade",
+      show: false,
+    });
+  });
+
+  it("drops the setup when the file's copy has none", () => {
+    const mine = makeDoc({ pageSetup: { preset: "trade" } });
+    const theirs = makeDoc();
+    const merged = mergeDocs(mine, theirs, diffDocs(mine, theirs), allFromFile(mine, theirs));
+    expect("pageSetup" in merged.doc).toBe(false);
   });
 });

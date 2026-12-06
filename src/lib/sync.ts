@@ -13,6 +13,7 @@ import { kindName, kindsOf } from "@/lib/relationships";
 import { inOrder, isAnthology } from "@/lib/anthology";
 import { normalizeDoc, SchemaTooNewError, slugify, stampModified } from "@/store/persistence";
 import { countWords } from "@/lib/manuscript";
+import { DEFAULT_PRESET, PRESETS, pageSetupOf, presetById } from "@/lib/pages";
 import { AUTHOR_FIELDS, AUTHOR_LABELS, authorOf } from "@/lib/author";
 import { fileStamp, parseCopyName, writeRotatingBackup } from "@/lib/backup";
 import { getLastSynced, setLastSynced } from "@/lib/syncBaseline";
@@ -624,6 +625,9 @@ export type DocUnit =
   | "view"
   | "form"
   | "lineBreaks"
+  // Page setup (`lib/pages.ts`): format, numbering and the show switch, one
+  // unit, since a numbering choice is only meant against its format.
+  | "pageSetup"
   // Order only: which way round the cards sit in each list. Compared over the
   // records both copies have, so adding or deleting one is never an order change.
   | "charOrder"
@@ -1404,6 +1408,32 @@ export function diffDocs(mine: StoryDoc, theirs: StoryDoc): DocDiff {
     ])
   );
 
+  // Page setup, compared as read (defaults filled in), so a copy that never
+  // opened Page setup equals one that wrote the defaults out.
+  // The format id as written, so a format only a newer app knows still differs.
+  const setupOf = (d: StoryDoc) => {
+    const s = pageSetupOf(d);
+    return { show: s.show, preset: d.pageSetup?.preset ?? DEFAULT_PRESET, numbering: s.numbering };
+  };
+  const formatName = (id: string) => (PRESETS.some((p) => p.id === id) ? presetById(id).label : id);
+  const mineSetup = setupOf(mine);
+  const theirsSetup = setupOf(theirs);
+  const numberingName = (n: string) => (n === "book" ? "continuous" : "restart each chapter");
+  storyWide.push(
+    docItem(
+      "pageSetup",
+      "Page setup",
+      mineSetup,
+      theirsSetup,
+      [
+        { label: "format", mine: formatName(mineSetup.preset), theirs: formatName(theirsSetup.preset) },
+        { label: "page numbering", mine: numberingName(mineSetup.numbering), theirs: numberingName(theirsSetup.numbering) },
+        { label: "show page details", mine: mineSetup.show ? "on" : "off", theirs: theirsSetup.show ? "on" : "off" },
+      ].filter((r) => r.mine !== r.theirs),
+      "format, numbering and page details, taken as one"
+    )
+  );
+
   // The order of the cards in each list. Records stay their own units above;
   // this only says which way round the shared ones sit.
   storyWide.push(
@@ -1434,8 +1464,8 @@ export function diffDocs(mine: StoryDoc, theirs: StoryDoc): DocDiff {
   if (pieces) storyWide.push(pieceOrderItem(mine.chapters, theirs.chapters));
 
   const storyItems = storyWide.filter((i): i is DiffItem => i !== null);
-  // The fourteen story-wide units above, differing or not, and Piece order in an anthology.
-  total += 14 + (pieces ? 1 : 0);
+  // The fifteen story-wide units above, differing or not, and Piece order in an anthology.
+  total += 15 + (pieces ? 1 : 0);
   if (storyItems.length) {
     sections.push({ label: "Story-wide", items: storyItems });
     for (const it of storyItems) {

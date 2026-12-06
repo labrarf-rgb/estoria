@@ -380,6 +380,8 @@ export function takeOut(anth: StoryDoc, chId: string): StoryDoc | null {
     projectTitle: title,
     ...(anth.author ? { author: anth.author } : {}),
     ...(anth.authorContact ? { authorContact: anth.authorContact } : {}),
+    // The page format goes with it, like the author: the same writer, the same submission.
+    ...(anth.pageSetup ? { pageSetup: { ...anth.pageSetup } } : {}),
     form: "piece",
     kind,
     ...(keep ? { keepLineBreaks: true } : {}),
