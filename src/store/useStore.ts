@@ -96,6 +96,12 @@ import {
   type TimelinePane,
 } from "@/lib/layout";
 import { TEMPLATES } from "@/lib/templates";
+import {
+  applySceneTemplate,
+  opensTemplatesOnNew,
+  SHORT_STORY_TEMPLATES,
+  takesStoryTemplates,
+} from "@/lib/shortStoryTemplates";
 import { downloadProjectFile, normalizeDoc, reconcileWords, zustandStorage } from "@/store/persistence";
 import { markHydrated } from "@/store/hydration";
 import {
@@ -316,6 +322,8 @@ export interface ConfirmRequest {
   message: string;
   detail?: string;
   confirmLabel?: string;
+  /** A second answer beside the confirm. Taking it closes the dialog. */
+  altAction?: { label: string; onClick: () => void };
   /** Defaults to "Cancel". */
   cancelLabel?: string;
   danger?: boolean;
@@ -497,6 +505,8 @@ interface StoreState extends UiState {
 
   // ---- templates / import ----
   applyTemplate: (tplId: string, mode: "insert" | "replace") => void;
+  /** A short story's template: beats become scenes (`lib/shortStoryTemplates.ts`). */
+  applyStoryTemplate: (tplId: string, mode: "insert" | "replace") => void;
   replaceDoc: (doc: StoryDoc) => void;
 
   // ---- Pace (lib/paceLog.ts) ----
@@ -1127,9 +1137,9 @@ export const useStore = create<StoreState>()(
             openCh: null,
             showNewBook: false,
             showProjects: false,
-            // Offer a way to begin the first book. A piece starts on its map
-            // with one blank part instead: templates are chapter structures.
-            showTemplates: !series && !piece,
+            // Offer a way to begin a book or a short story. Other pieces start
+            // on their map with one blank part: the templates are narrative.
+            showTemplates: opensTemplatesOnNew(series, piece),
             chapterMode: piece ? "map" : s.chapterMode,
           };
         }),
@@ -2285,6 +2295,27 @@ export const useStore = create<StoreState>()(
             doc: { ...s.doc, chapters, links },
             view: "board",
             arrangeN: 0,
+            showTemplates: false,
+            newMenu: false,
+          };
+        }),
+
+      applyStoryTemplate: (tplId, mode) =>
+        set((s) => {
+          const tpl = SHORT_STORY_TEMPLATES.find((t) => t.id === tplId);
+          if (!tpl || !takesStoryTemplates(s.doc) || s.doc.chapters.length === 0) return s;
+          const next = applySceneTemplate(s.doc.chapters[0], tpl.scenes, mode);
+          return {
+            doc: {
+              ...s.doc,
+              chapters: s.doc.chapters.map((c, i) =>
+                i === 0 ? { ...c, ...next, ...scenePosBoth(next.scenes) } : c
+              ),
+            },
+            // Show what landed, as applying to a book switches to its board.
+            chapterMode: "map",
+            scenesCollapsed: false,
+            focusScene: null,
             showTemplates: false,
             newMenu: false,
           };

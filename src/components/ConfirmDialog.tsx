@@ -47,6 +47,17 @@ export function ConfirmDialog() {
           >
             {confirm.cancelLabel ?? "Cancel"}
           </button>
+          {confirm.altAction && (
+            <button
+              onClick={() => {
+                confirm.altAction!.onClick();
+                close();
+              }}
+              className="rounded-lg bg-ink px-[14px] py-[8px] text-[13px] font-semibold text-bg"
+            >
+              {confirm.altAction.label}
+            </button>
+          )}
           <button
             onClick={run}
             className="rounded-lg px-[14px] py-[8px] text-[13px] font-semibold text-white"

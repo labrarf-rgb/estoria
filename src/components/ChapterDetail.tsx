@@ -12,6 +12,7 @@ import { SCENE_H, SCENE_MARGIN, sceneColumnsForWidth, sceneFit, sceneSlotAt, sce
 import { CardCutout, useCardHeights } from "@/components/ui/CardCutout";
 
 import { SCENE_TEXT_MAX } from "@/lib/sceneFit";
+import { perSceneLabel, takesStoryTemplates, wordsPerScene } from "@/lib/shortStoryTemplates";
 import { ChapterMetaRow, ChapterModeTabs } from "@/components/ChapterMeta";
 import { type ChapterTab } from "@/store/useStore";
 import { type Vec2 } from "@/types";
@@ -439,6 +440,8 @@ export function ChapterDetail({ page = false }: { page?: boolean }) {
   // positions only ever described one of these grids at an older width; the
   // store still writes them, for the file and the phone.
   const fit = sceneFit(ch.scenes.length, boxW);
+  // A short story with a target shows each scene's even share of it.
+  const perScene = takesStoryTemplates(doc) ? wordsPerScene(ch.target, ch.scenes.length) : null;
   const positions = ch.scenes.map((_, i) => sceneSlotPos(i, fit));
 
   // While dragging, build a preview layout: the moved (or not-yet-created)
@@ -1342,6 +1345,15 @@ export function ChapterDetail({ page = false }: { page?: boolean }) {
                         {nouns.one.toUpperCase()} {slot.num}
                       </span>
                       <div className="flex-1" />
+                      {/* Gives way to the cap count, which shares the row. */}
+                      {perScene !== null && s.trim().length < SCENE_TEXT_MAX && (
+                        <span
+                          className="font-mono text-[10px] font-medium text-faint"
+                          title="Your story's target, split evenly across its scenes"
+                        >
+                          {perSceneLabel(perScene)}
+                        </span>
+                      )}
                       {/* Silent until it matters: at the cap it explains why
                           typing stopped, past it (written before the cap) it
                           says how much has to go. */}

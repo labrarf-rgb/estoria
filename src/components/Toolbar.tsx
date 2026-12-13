@@ -9,6 +9,7 @@ import { driveAuth } from "@/lib/driveAuth";
 import { openDriveChooser } from "@/lib/driveSession";
 import { useOfferInstall } from "@/lib/install";
 import { canCollapse, countParts, formLabel, isPiece } from "@/lib/piece";
+import { takesStoryTemplates } from "@/lib/shortStoryTemplates";
 import { canMakeAnthology, isAnthology } from "@/lib/anthology";
 import { FULL, fitToolbar, sameFit, type Fit, type FoldKey } from "@/lib/toolbarFit";
 import { LookSettings } from "@/components/LookSettings";
@@ -581,10 +582,14 @@ export function Toolbar() {
             onClick={go(() => setFormDialog("series"))}
           />
         )}
-        {!noBoard && !onSeriesMap && (
+        {((!noBoard && !onSeriesMap) || takesStoryTemplates(doc)) && (
           <MenuItem
             title="Use a template"
-            sub="Three-act, Hero's Journey, Save the Cat..."
+            sub={
+              piece
+                ? "Three-act, Story Circle, Kishotenketsu..."
+                : "Three-act, Hero's Journey, Save the Cat..."
+            }
             onClick={go(() => setPanel("showTemplates", true))}
           />
         )}

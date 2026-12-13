@@ -2,18 +2,55 @@ import { useState } from "react";
 import { useStore } from "@/store/useStore";
 import { Scrim, stop, CloseButton } from "@/components/ui/Overlay";
 import { TEMPLATES, TEMPLATE_GROUPS } from "@/lib/templates";
+import { isPiece } from "@/lib/piece";
+import {
+  SHORT_STORY_TEMPLATES,
+  STORY_TEMPLATE_GROUPS,
+  takesStoryTemplates,
+  templateQuestion,
+  writtenSceneCount,
+  type ShortStoryTemplate,
+} from "@/lib/shortStoryTemplates";
+
+const BOOK_CARDS = TEMPLATES.map((t) => ({ ...t, count: t.beats.length }));
+const STORY_CARDS = SHORT_STORY_TEMPLATES.map((t) => ({ ...t, groups: [t.group] as string[], count: t.scenes.length }));
 
 export function TemplatesModal() {
   const show = useStore((s) => s.showTemplates);
   const setPanel = useStore((s) => s.setPanel);
   const applyTemplate = useStore((s) => s.applyTemplate);
-  // Which facet is active in the filter bar; "All" shows every template.
-  const [filter, setFilter] = useState<string>("All");
-  if (!show) return null;
+  const applyStoryTemplate = useStore((s) => s.applyStoryTemplate);
+  const askConfirm = useStore((s) => s.askConfirm);
+  // The same window for a book and a short story; the list, the filters and the
+  // buttons differ. No other single piece is offered templates.
+  const story = useStore((s) => takesStoryTemplates(s.doc));
+  const piece = useStore((s) => isPiece(s.doc));
+  // Which facet is active in the filter bar; "All" shows every template. A book
+  // and a story each remember their own.
+  const [bookFilter, setBookFilter] = useState<string>("All");
+  const [storyFilter, setStoryFilter] = useState<string>("All");
+  if (!show || (piece && !story)) return null;
   const close = () => setPanel("showTemplates", false);
 
-  const filters = ["All", ...TEMPLATE_GROUPS];
-  const shown = filter === "All" ? TEMPLATES : TEMPLATES.filter((t) => t.groups.includes(filter));
+  const filter = story ? storyFilter : bookFilter;
+  const setFilter = story ? setStoryFilter : setBookFilter;
+  const filters = ["All", ...(story ? STORY_TEMPLATE_GROUPS : TEMPLATE_GROUPS)];
+  const cards = story ? STORY_CARDS : BOOK_CARDS;
+  const shown = filter === "All" ? cards : cards.filter((t) => t.groups.includes(filter));
+
+  // A story with written scenes is asked what to do with them; otherwise there
+  // is nothing to lose and the template goes straight in.
+  const use = (t: ShortStoryTemplate) => {
+    const written = writtenSceneCount(useStore.getState().doc.chapters[0]?.scenes ?? []);
+    if (!written) return applyStoryTemplate(t.id, "replace");
+    askConfirm({
+      ...templateQuestion(written, t.scenes.length),
+      altAction: { label: "Insert", onClick: () => applyStoryTemplate(t.id, "insert") },
+      confirmLabel: "Replace",
+      danger: true,
+      onConfirm: () => applyStoryTemplate(t.id, "replace"),
+    });
+  };
 
   return (
     <Scrim onClose={close} z={60} center>
@@ -25,8 +62,9 @@ export function TemplatesModal() {
           <div className="flex-1">
             <div className="font-serif text-[19px] font-semibold text-ink">Start from a structure</div>
             <div className="mt-1 text-[12.5px] font-medium leading-[1.5] text-soft">
-              Insert a proven story skeleton as chapters, pre-sorted into acts. Insert adds to your
-              board; Replace starts fresh.
+              {story
+                ? "Start your scenes from a proven story skeleton. Your writing stays as it is."
+                : "Insert a proven story skeleton as chapters, pre-sorted into acts. Insert adds to your board; Replace starts fresh."}
             </div>
           </div>
           <CloseButton onClick={close} />
@@ -75,20 +113,31 @@ export function TemplatesModal() {
               <div className="flex-1 text-[12.5px] leading-[1.5] text-soft">{t.blurb}</div>
               <div className="mt-[2px] flex items-center gap-2">
                 <span className="flex-1 font-mono text-[11px] font-medium text-faint">
-                  {t.beats.length} beats
+                  {t.count} {story && t.count === 1 ? "beat" : "beats"}
                 </span>
-                <button
-                  onClick={() => applyTemplate(t.id, "replace")}
-                  className="rounded-lg border border-rule bg-panel px-3 py-[7px] text-[12px] font-medium text-ink hover:border-faint"
-                >
-                  Replace
-                </button>
-                <button
-                  onClick={() => applyTemplate(t.id, "insert")}
-                  className="rounded-lg bg-ink px-[14px] py-[7px] text-[12px] font-semibold text-bg"
-                >
-                  Insert
-                </button>
+                {story ? (
+                  <button
+                    onClick={() => use(SHORT_STORY_TEMPLATES.find((x) => x.id === t.id)!)}
+                    className="rounded-lg bg-ink px-[14px] py-[7px] text-[12px] font-semibold text-bg"
+                  >
+                    Use
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      onClick={() => applyTemplate(t.id, "replace")}
+                      className="rounded-lg border border-rule bg-panel px-3 py-[7px] text-[12px] font-medium text-ink hover:border-faint"
+                    >
+                      Replace
+                    </button>
+                    <button
+                      onClick={() => applyTemplate(t.id, "insert")}
+                      className="rounded-lg bg-ink px-[14px] py-[7px] text-[12px] font-semibold text-bg"
+                    >
+                      Insert
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           ))}
