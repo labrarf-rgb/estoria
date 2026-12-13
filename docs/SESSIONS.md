@@ -7103,7 +7103,8 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
   scrolls, so many prompts read in full only in Write's beat rail. Book
   chapters already behave this way. Taller cards or shorter prompts is still
   open.
-- **Deferred from review** (`docs/short-story-templates/review.md`):
+- **Deferred from review** (`docs/short-story-templates/review.md`), all four
+  **done in dff199d** (next entry):
   - **#1** Select mode survives an apply, so the new scenes can come up
     selected.
   - **#2** The dialog's scene count can be stale if a Drive pull lands while
@@ -7111,3 +7112,18 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
   - **#3** No test calls the `applyStoryTemplate` store action itself.
   - **#5** Insert keeps empty scene cards where they were, so a blank can sit
     between the old scenes and the template's.
+
+### 2026-12-13 — Short-story templates: the four deferred fixes (dff199d)
+
+- **What:** applying a template leaves scene select mode (#1). The Cancel /
+  Insert / Replace question recounts if the document changes while it is open
+  (#2). Insert drops blank cards at the end of the writer's scenes; blanks
+  between written scenes stay (#5). The action has an end-to-end test (#3).
+  Books are unchanged.
+- **Code:** `storyTemplateSeq` in the store (not saved) resets the canvas
+  selection; `ConfirmRequest` gained an optional `live` rewording;
+  `chooseStoryTemplate` moved the Use button's logic from `TemplatesModal`
+  into the store, where `store/storyTemplate.test.ts` can reach it.
+- **Verified:** `npm test` 566, typecheck and build clean. #1 and the live
+  count checked in the built-in browser on a scratch story, with the sync
+  simulated. Ray tested #1 and #5 locally. Not tested: a real Drive sync.
