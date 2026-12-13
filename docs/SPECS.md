@@ -563,7 +563,7 @@ npm install
 npm run dev        # http://localhost:5173
 npm run build      # typecheck + production build to dist/
 npm run typecheck  # types only
-npm test           # vitest: the Sync suite (src/lib/*.test.ts), dev-only, never shipped
+npm test           # vitest: every src/**/*.test.ts, dev-only, never shipped
 npm run preview    # serve the production build
 npm run icons      # regenerate the app icons from art/ (ImageMagick)
 npm run deploy     # build + publish to www.labrarf.com/estoria, then verify it's live
