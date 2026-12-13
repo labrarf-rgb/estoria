@@ -155,9 +155,10 @@ export const opensTemplatesOnNew = (series: boolean, piece?: PieceKind): boolean
 export const writtenSceneCount = (scenes: string[]): number => scenes.filter((s) => s.trim()).length;
 
 /**
- * A template's scenes laid into a story. "insert" adds them after the writer's;
- * with nothing written there is nothing to add after, so either mode gives just
- * the template and no blank card is left in front of it. Prose is not touched:
+ * A template's scenes laid into a story. "insert" adds them after the writer's,
+ * dropping blank cards at the end of theirs so none is stranded mid-list; blanks
+ * between written scenes stay. With nothing written there is nothing to add
+ * after, so either mode gives just the template. Prose is not touched:
  * it is not divided by scenes (SPECS, "The beats are a guide").
  */
 export function applySceneTemplate(
@@ -165,7 +166,9 @@ export function applySceneTemplate(
   block: string[],
   mode: "insert" | "replace"
 ): { scenes: string[]; sceneLinks: ConnType[] } {
-  const keep = mode === "insert" && writtenSceneCount(ch.scenes) > 0 ? ch.scenes : [];
+  // One past the last scene with text; 0 for none.
+  const end = mode === "insert" ? ch.scenes.reduce((n, s, i) => (s.trim() ? i + 1 : n), 0) : 0;
+  const keep = ch.scenes.slice(0, end);
   const scenes = keep.concat(block);
   const sceneLinks = Array.from({ length: Math.max(0, scenes.length - 1) }, (_, i): ConnType =>
     i < keep.length - 1 ? ch.sceneLinks[i] ?? "none" : "none"

@@ -37,6 +37,7 @@ const TABS: { key: ChapterTab; label: string; hint: string }[] = [
  */
 export function ChapterDetail({ page = false }: { page?: boolean }) {
   const openCh = useStore((s) => s.openCh);
+  const storyTemplateSeq = useStore((s) => s.storyTemplateSeq);
   const doc = useStore((s) => s.doc);
   const setProjectTitle = useStore((s) => s.setProjectTitle);
   const setPieceKind = useStore((s) => s.setPieceKind);
@@ -386,13 +387,14 @@ export function ChapterDetail({ page = false }: { page?: boolean }) {
     return () => ro.disconnect();
   }, [scenesCollapsed]);
 
-  // Leaving a chapter (prev/next nav or close) cancels an in-progress move.
+  // Leaving a chapter (prev/next nav or close) cancels an in-progress move, and
+  // so does a story template, which puts other scenes under the selected indices.
   useEffect(() => {
     setSelectMode(false);
     setSelected(new Set());
     setDestPickerOpen(false);
     setMoveDest(null);
-  }, [openCh]);
+  }, [openCh, storyTemplateSeq]);
 
   // A single click on a card opens this modal, so the second click of a
   // double-click — the habit from when double-click was the way in — lands on

@@ -101,6 +101,8 @@ import {
   opensTemplatesOnNew,
   SHORT_STORY_TEMPLATES,
   takesStoryTemplates,
+  templateQuestion,
+  writtenSceneCount,
 } from "@/lib/shortStoryTemplates";
 import { downloadProjectFile, normalizeDoc, reconcileWords, zustandStorage } from "@/store/persistence";
 import { markHydrated } from "@/store/hydration";
@@ -326,6 +328,9 @@ export interface ConfirmRequest {
   altAction?: { label: string; onClick: () => void };
   /** Defaults to "Cancel". */
   cancelLabel?: string;
+  /** Rewords the question from the document as it is now, so a sync that lands
+   *  while the dialog is open cannot leave it quoting old numbers. */
+  live?: () => { message: string; detail?: string };
   danger?: boolean;
   onConfirm: () => void;
   /**
@@ -507,6 +512,10 @@ interface StoreState extends UiState {
   applyTemplate: (tplId: string, mode: "insert" | "replace") => void;
   /** A short story's template: beats become scenes (`lib/shortStoryTemplates.ts`). */
   applyStoryTemplate: (tplId: string, mode: "insert" | "replace") => void;
+  /** The window's Use button: applies at once, or asks first when there are written scenes. */
+  chooseStoryTemplate: (tplId: string) => void;
+  /** Counts story templates applied, so the scene canvas can drop its selection. Not saved. */
+  storyTemplateSeq: number;
   replaceDoc: (doc: StoryDoc) => void;
 
   // ---- Pace (lib/paceLog.ts) ----
@@ -1539,6 +1548,7 @@ export const useStore = create<StoreState>()(
 
       // ---- confirmation ----
       confirm: null,
+      storyTemplateSeq: 0,
       askConfirm: (req) => set({ confirm: req }),
       closeConfirm: () => set({ confirm: null }),
 
@@ -2318,8 +2328,28 @@ export const useStore = create<StoreState>()(
             focusScene: null,
             showTemplates: false,
             newMenu: false,
+            // Selection is by index: it must not carry onto the new scenes.
+            storyTemplateSeq: s.storyTemplateSeq + 1,
           };
         }),
+
+      chooseStoryTemplate: (tplId) => {
+        const tpl = SHORT_STORY_TEMPLATES.find((t) => t.id === tplId);
+        if (!tpl || !takesStoryTemplates(get().doc)) return;
+        const apply = (mode: "insert" | "replace") => get().applyStoryTemplate(tplId, mode);
+        const written = () => writtenSceneCount(get().doc.chapters[0]?.scenes ?? []);
+        // With nothing written there is nothing to lose: straight in.
+        if (!written()) return apply("replace");
+        const question = () => templateQuestion(written(), tpl.scenes.length);
+        get().askConfirm({
+          ...question(),
+          live: question,
+          altAction: { label: "Insert", onClick: () => apply("insert") },
+          confirmLabel: "Replace",
+          danger: true,
+          onConfirm: () => apply("replace"),
+        });
+      },
 
       // Sync pulls and backup restores land here. `reconcileWords` because the
       // file's counts were written by whatever wrote the file — another device,

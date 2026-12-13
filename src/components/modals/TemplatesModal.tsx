@@ -3,14 +3,7 @@ import { useStore } from "@/store/useStore";
 import { Scrim, stop, CloseButton } from "@/components/ui/Overlay";
 import { TEMPLATES, TEMPLATE_GROUPS } from "@/lib/templates";
 import { isPiece } from "@/lib/piece";
-import {
-  SHORT_STORY_TEMPLATES,
-  STORY_TEMPLATE_GROUPS,
-  takesStoryTemplates,
-  templateQuestion,
-  writtenSceneCount,
-  type ShortStoryTemplate,
-} from "@/lib/shortStoryTemplates";
+import { SHORT_STORY_TEMPLATES, STORY_TEMPLATE_GROUPS, takesStoryTemplates } from "@/lib/shortStoryTemplates";
 
 const BOOK_CARDS = TEMPLATES.map((t) => ({ ...t, count: t.beats.length }));
 const STORY_CARDS = SHORT_STORY_TEMPLATES.map((t) => ({ ...t, groups: [t.group] as string[], count: t.scenes.length }));
@@ -19,8 +12,7 @@ export function TemplatesModal() {
   const show = useStore((s) => s.showTemplates);
   const setPanel = useStore((s) => s.setPanel);
   const applyTemplate = useStore((s) => s.applyTemplate);
-  const applyStoryTemplate = useStore((s) => s.applyStoryTemplate);
-  const askConfirm = useStore((s) => s.askConfirm);
+  const chooseStoryTemplate = useStore((s) => s.chooseStoryTemplate);
   // The same window for a book and a short story; the list, the filters and the
   // buttons differ. No other single piece is offered templates.
   const story = useStore((s) => takesStoryTemplates(s.doc));
@@ -37,20 +29,6 @@ export function TemplatesModal() {
   const filters = ["All", ...(story ? STORY_TEMPLATE_GROUPS : TEMPLATE_GROUPS)];
   const cards = story ? STORY_CARDS : BOOK_CARDS;
   const shown = filter === "All" ? cards : cards.filter((t) => t.groups.includes(filter));
-
-  // A story with written scenes is asked what to do with them; otherwise there
-  // is nothing to lose and the template goes straight in.
-  const use = (t: ShortStoryTemplate) => {
-    const written = writtenSceneCount(useStore.getState().doc.chapters[0]?.scenes ?? []);
-    if (!written) return applyStoryTemplate(t.id, "replace");
-    askConfirm({
-      ...templateQuestion(written, t.scenes.length),
-      altAction: { label: "Insert", onClick: () => applyStoryTemplate(t.id, "insert") },
-      confirmLabel: "Replace",
-      danger: true,
-      onConfirm: () => applyStoryTemplate(t.id, "replace"),
-    });
-  };
 
   return (
     <Scrim onClose={close} z={60} center>
@@ -117,7 +95,7 @@ export function TemplatesModal() {
                 </span>
                 {story ? (
                   <button
-                    onClick={() => use(SHORT_STORY_TEMPLATES.find((x) => x.id === t.id)!)}
+                    onClick={() => chooseStoryTemplate(t.id)}
                     className="rounded-lg bg-ink px-[14px] py-[7px] text-[12px] font-semibold text-bg"
                   >
                     Use

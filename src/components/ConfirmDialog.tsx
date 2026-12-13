@@ -11,7 +11,10 @@ import { Scrim, stop } from "@/components/ui/Overlay";
 export function ConfirmDialog() {
   const confirm = useStore((s) => s.confirm);
   const close = useStore((s) => s.closeConfirm);
+  // Re-render a `live` question when the document changes under it.
+  useStore((s) => (s.confirm?.live ? s.doc : null));
   if (!confirm) return null;
+  const { message, detail } = confirm.live?.() ?? confirm;
 
   const run = () => {
     confirm.onConfirm();
@@ -25,9 +28,9 @@ export function ConfirmDialog() {
         className="w-[min(420px,100%)] overflow-hidden rounded-2xl border border-rule bg-panel shadow-[0_30px_90px_rgba(0,0,0,0.5)]"
       >
         <div className="px-[24px] pb-[6px] pt-[22px]">
-          <div className="font-serif text-[18px] font-semibold text-ink">{confirm.message}</div>
-          {confirm.detail && (
-            <div className="mt-[6px] text-[12.5px] leading-[1.5] text-soft">{confirm.detail}</div>
+          <div className="font-serif text-[18px] font-semibold text-ink">{message}</div>
+          {detail && (
+            <div className="mt-[6px] text-[12.5px] leading-[1.5] text-soft">{detail}</div>
           )}
         </div>
         <div className="flex items-center justify-end gap-[10px] px-[24px] py-[18px]">
