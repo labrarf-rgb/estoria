@@ -91,8 +91,10 @@ running app.
   nothing. It has no board: it opens as a page, switched between **Map** and
   **Write** with the same tabs, in the same place, as a chapter's Scene flow /
   Manuscript. Its **kind** is a label that names the parts (scenes, sections,
-  stanzas, parts) and sets defaults (a poem keeps line breaks), never which
-  features exist. **Its connectors are always plain lines.** See `lib/piece.ts`.
+  stanzas, parts) and sets defaults (a poem keeps line breaks), and does not
+  change which features exist, with one exception: only a short story is offered
+  templates (§4 "Short story templates"). **Its connectors are always plain
+  lines.** See `lib/piece.ts`.
 - **Anthology** (`form: "anthology"`, 2026-11-21)
   — a standalone book whose chapters are **pieces that keep their own form**:
   each has its own `kind`, `keepLineBreaks` and optional `section` on the
@@ -318,6 +320,8 @@ estoria/
    │  │                       #   view and the .docx runs so they cannot drift
    │  ├─ zip.ts               # minimal store-only ZIP writer (a .docx is a ZIP)
    │  ├─ templates.ts         # story-structure skeletons (34 cards, 3 facets)
+   │  ├─ shortStoryTemplates.ts # the short story set drawn from them (Blank + 16,
+   │  │                       #   2 groups) and how one becomes scenes
    │  ├─ sync.ts              # cross-app sync: fingerprint, 3-way compare, addressable
    │  │                       #   conflict diff, file history, saved-copy files
    │  ├─ syncFolder.ts        # SyncFolder: read/write/list/remove behind one interface
