@@ -7081,3 +7081,33 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
   1000 / 940 / 860 (labels / icons / nib only / More), light and dark.
 - **Verified:** `npm test` 541, typecheck clean. Ray tested the resizing
   locally, and both reviews passed.
+
+### 2026-12-13 — Short stories can use templates (e17f045)
+
+- **What:** a short story (not an essay, poem or Other) has File → Use a
+  template, and the window opens by itself after New project → Short story.
+  It offers Blank plus 16 of the book structures, filtered All / Structure /
+  Genre. Each beat becomes a scene on the Map with its prompt; eight
+  structures are reworded for scenes. With written scenes the choice is
+  Cancel / Insert / Replace, and prose in Write is never touched. With a
+  story target each scene card shows its even share. Books keep their 34
+  templates and behavior. Web only, no schema bump; the phone is unchanged.
+- **Code:** `lib/shortStoryTemplates.ts` (+ test), `applyStoryTemplate` in
+  the store (the book's `applyTemplate` is untouched), `ConfirmDialog` gained
+  an optional third button (`altAction`). Design and reports are in
+  `docs/short-story-templates/`.
+- **Verified:** `npm test` 558, typecheck and build clean, a separate
+  pre-release check in the built-in browser (main script +2.84 KB gzip). Ray
+  tried it locally first. Not tested: Drive sync and the phone round trip.
+- **Known limit:** at 1200px a Map scene card shows three lines and then
+  scrolls, so many prompts read in full only in Write's beat rail. Book
+  chapters already behave this way. Taller cards or shorter prompts is still
+  open.
+- **Deferred from review** (`docs/short-story-templates/review.md`):
+  - **#1** Select mode survives an apply, so the new scenes can come up
+    selected.
+  - **#2** The dialog's scene count can be stale if a Drive pull lands while
+    it is open; Replace acts on the current scenes.
+  - **#3** No test calls the `applyStoryTemplate` store action itself.
+  - **#5** Insert keeps empty scene cards where they were, so a blank can sit
+    between the old scenes and the template's.
