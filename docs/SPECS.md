@@ -329,6 +329,13 @@ estoria/
    │  ├─ syncTarget.ts        # per-device target (folder / Drive / none), the
    │  │                       #   kill switch (§8 "Google Drive")
    │  ├─ syncBaseline.ts      # forget a project's "last agreed" fingerprint on re-link
+   │  ├─ readOnly.ts          # per-browser Read only flag (localStorage, never in the doc
+   │  │                       #   or Drive), and the cross-tab storage event that keeps
+   │  │                       #   every window of this browser in step
+   │  ├─ readOnlyMode.ts      # the Read only switch and the viewer's refresh: flush or
+   │  │                       #   refuse on, pull on off, pull-only refresh. Apart from
+   │  │                       #   any screen, so a fake Drive can test it
+   │  ├─ useReadOnly.ts       # React hook for the Read only flag (re-renders when it flips)
    │  ├─ drive.ts             # Drive REST v3 over fetch: backoff, resumable over 4 MB
    │  ├─ driveAuth.ts         # the broker client: in-memory token, quiet refresh
    │  ├─ driveConfig.ts       # public Google values (client ID, Picker key, broker URL)
@@ -387,7 +394,8 @@ estoria/
       ├─ ProsePane.tsx        # prose rendering, shared by the timeline and the editor's View
       ├─ PieceView.tsx        # a single piece: the chapter modal in page mode, no board
       ├─ AnthologyView.tsx    # an anthology: board of piece cards in sections, or a piece as a page
-      ├─ Footer.tsx           # autosave status, Sync button, folder icon, Drive status line
+      ├─ Footer.tsx           # autosave status, Sync button, Read only switch, folder icon,
+      │                       #   Drive status line
       │                       #   and the bottom-right corner: the view's hint, taking turns
       │                       #   with the Pace readout (today's words, finish date)
       ├─ SyncHistoryPopover.tsx / SyncFileList.tsx   # file history + restore
