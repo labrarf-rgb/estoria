@@ -36,6 +36,7 @@ import {
   type ChapterJoin,
 } from "@/lib/piece";
 import { writeSavedCopyFile } from "@/lib/sync";
+import { isApplyingRemote, isReadOnly, whileApplyingRemote } from "@/lib/readOnly";
 import { refreshStorageUse } from "@/lib/storageDurability";
 import {
   bringIn,
@@ -517,6 +518,7 @@ interface StoreState extends UiState {
   /** Counts story templates applied, so the scene canvas can drop its selection. Not saved. */
   storyTemplateSeq: number;
   replaceDoc: (doc: StoryDoc) => void;
+  applyRemoteDoc: (doc: StoryDoc) => void;
 
   // ---- Pace (lib/paceLog.ts) ----
   /** Fold another copy's Pace log into this project's, cell by cell, without reloading anything. */
@@ -1039,7 +1041,25 @@ function guardReplace(get: () => StoreState, message: string, apply: () => void)
 
 export const useStore = create<StoreState>()(
   persist(
-    (set, get) => ({
+    (rawSet, get) => {
+      // Read only (lib/readOnly.ts): while it is on, an update that would change
+      // the project (or the saved copies kept beside it) is dropped whole.
+      // Dropping the whole update, not just `doc`, keeps selections and the
+      // project from disagreeing. The one way through is `applyRemoteDoc`.
+      // Hydration and view-only state (`doc` untouched) are not affected.
+      const set: typeof rawSet = ((partial: unknown, replace?: unknown) => {
+        if (isReadOnly() && !isApplyingRemote()) {
+          const cur = get();
+          const next = typeof partial === "function" ? (partial as (s: StoreState) => unknown)(cur) : partial;
+          if (next && typeof next === "object") {
+            const n = next as Partial<StoreState>;
+            if (("doc" in n && n.doc !== cur.doc) || ("projectStash" in n && n.projectStash !== cur.projectStash)) return;
+          }
+          return (rawSet as (p: unknown, r?: unknown) => void)(next, replace);
+        }
+        return (rawSet as (p: unknown, r?: unknown) => void)(partial, replace);
+      }) as typeof rawSet;
+      return {
       ...initialUi,
       doc: sampleStory,
       projectStash: {},
@@ -1242,6 +1262,7 @@ export const useStore = create<StoreState>()(
       trimNotice: null,
       dismissTrimNotice: () => set({ trimNotice: null }),
       fileSavedCopy: async (copy) => {
+        if (isReadOnly()) return;
         const file = await writeSavedCopyFile(copy);
         if (file) {
           set((s) => {
@@ -2078,6 +2099,7 @@ export const useStore = create<StoreState>()(
       // `withManuscript` because the first keystroke is the one moment a planned
       // count can be told apart from a written one.
       setManuscript: (chId, text) => {
+        if (isReadOnly()) return; // before the Pace baseline below opens
         // The Pace word log's baseline: the prose as it stood before this
         // burst (see `lib/paceLog.ts`). Read off `words` rather than counted,
         // because this runs inside a keystroke: a burst only opens once the last
@@ -2385,6 +2407,27 @@ export const useStore = create<StoreState>()(
           showImport: false,
           showSeries: false,
         }));
+      },
+
+      // Read only: a newer copy from the file replaces this window's project.
+      // The one action the read-only guard lets through. Unlike `replaceDoc`
+      // it leaves the person where they are (the view, the open chapter) when
+      // that chapter still exists, because it runs on every window focus.
+      applyRemoteDoc: (doc) => {
+        dropTyping();
+        whileApplyingRemote(() =>
+          set((s) => {
+            const next = reconcileWords(withMainDraft({ ...keepPaceHistory(doc, s.doc), schemaVersion: SCHEMA_VERSION }));
+            const stay = s.openCh !== null && next.chapters.some((c) => c.id === s.openCh);
+            return {
+              doc: next,
+              ...(stay ? {} : { view: "board" as View, openCh: null }),
+              arrangeN: 0,
+              showImport: false,
+              showSeries: false,
+            };
+          })
+        );
       },
 
       // ---- books / series ----
@@ -3005,6 +3048,10 @@ export const useStore = create<StoreState>()(
       setDragId: (id) => set({ dragId: id }),
       openChapter: (id) =>
         set((s) => {
+          // Read only: opening is view state. Seeding a stored scene layout
+          // would write `doc` (dropped by the guard, so the chapter wouldn't
+          // open), and the map lays itself out from the width anyway.
+          if (isReadOnly()) return { openCh: id, sceneArrangeN: 0 };
           // Lay out whichever of the two canvas sizes has no usable layout yet
           // (a pre-v6 chapter has only the expanded one; a brand-new chapter has
           // neither), estimating each mode's visible width so it fills the space
@@ -3079,7 +3126,8 @@ export const useStore = create<StoreState>()(
       },
 
       // Closing the chapter drops any note/image ref left with nothing in it.
-      closeChapter: () => set((s) => ({ openCh: null, focusScene: null, ...prunedState(s) })),
+      closeChapter: () =>
+        set((s) => ({ openCh: null, focusScene: null, ...(isReadOnly() ? null : prunedState(s)) })),
       toggleNewMenu: () => set((s) => ({ newMenu: !s.newMenu })),
       closeNewMenu: () => set({ newMenu: false }),
       setPanel: (panel, open) =>
@@ -3105,7 +3153,7 @@ export const useStore = create<StoreState>()(
             ...closeOthers,
             [panel]: open,
             newMenu: false,
-            ...(left ? { charDraft: null, worldDraft: null, ...prunedState(s) } : null),
+            ...(left ? { charDraft: null, worldDraft: null, ...(isReadOnly() ? null : prunedState(s)) } : null),
           } as Partial<StoreState>;
         }),
       toggleScenesCollapsed: () => set((s) => ({ scenesCollapsed: !s.scenesCollapsed })),
@@ -3188,7 +3236,8 @@ export const useStore = create<StoreState>()(
             showTemplates: false,
           }))
         ),
-    }),
+      };
+    },
     {
       name: "estoria:store:v1",
       version: SCHEMA_VERSION,

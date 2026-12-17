@@ -1,3 +1,4 @@
+import { useReadOnly } from "@/lib/useReadOnly";
 import type { RefObject } from "react";
 import { Popover } from "@/components/ui/Popover";
 import { SyncFileList } from "@/components/SyncFileList";
@@ -30,6 +31,7 @@ export function SyncHistoryPopover({
   onRestored: (fileName: string, backedUpAs: string) => void;
   onError: (message: string) => void;
 }) {
+  const readOnly = useReadOnly();
   return (
     <Popover anchorRef={anchorRef} open={open} onClose={onClose} side="above" width={330}>
       <div className="flex items-center justify-between px-[8px] pb-[4px] pt-[5px]">
@@ -41,12 +43,14 @@ export function SyncHistoryPopover({
             </>
           )}
         </span>
-        <button
-          onClick={onChangeFolder}
-          className="shrink-0 rounded-md border border-rule bg-panel px-[7px] py-[2px] text-[10.5px] font-medium text-soft hover:border-faint hover:text-ink"
-        >
-          Change…
-        </button>
+        {!readOnly && (
+          <button
+            onClick={onChangeFolder}
+            className="shrink-0 rounded-md border border-rule bg-panel px-[7px] py-[2px] text-[10.5px] font-medium text-soft hover:border-faint hover:text-ink"
+          >
+            Change…
+          </button>
+        )}
       </div>
       <div className="max-h-[260px] overflow-y-auto">
         <SyncFileList

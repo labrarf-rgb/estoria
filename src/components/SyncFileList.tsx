@@ -1,3 +1,4 @@
+import { useReadOnly } from "@/lib/useReadOnly";
 import { useEffect, useState } from "react";
 import { useStore } from "@/store/useStore";
 import { listProjectFiles, restoreFromFile, type ProjectFileInfo } from "@/lib/sync";
@@ -43,6 +44,8 @@ export function SyncFileList({
 }) {
   const askConfirm = useStore((s) => s.askConfirm);
   const replaceDoc = useStore((s) => s.replaceDoc);
+  // A restore writes a backup first, which a read-only window never does.
+  const readOnly = useReadOnly();
   const [files, setFiles] = useState<ProjectFileInfo[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [readError, setReadError] = useState<string | null>(null);
@@ -140,12 +143,14 @@ export function SyncFileList({
             </span>
             <span className="block text-[10px] text-faint">written {when(f.lastModified)}</span>
           </span>
+          {!readOnly && (
           <button
             onClick={() => restore(f)}
             className="shrink-0 rounded-md border border-rule bg-card px-[7px] py-[2px] text-[10.5px] font-semibold text-soft opacity-0 hover:border-faint hover:text-ink focus:opacity-100 group-hover:opacity-100"
           >
             Restore
           </button>
+          )}
         </div>
       ))}
     </>

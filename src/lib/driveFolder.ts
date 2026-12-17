@@ -1,6 +1,7 @@
 import { parseCopyName } from "@/lib/backup";
 import { drive, type DriveApi, type DriveFile } from "@/lib/drive";
 import { DRIVE_CONFIG } from "@/lib/driveConfig";
+import { assertWritable } from "@/lib/readOnly";
 import {
   DriveAccountChangedError,
   DriveDuplicateError,
@@ -101,6 +102,7 @@ export class DriveFolder implements SyncFolder {
   ) {}
 
   private guard(): void {
+    assertWritable();
     if (this.paused()) throw new DrivePausedError();
   }
 

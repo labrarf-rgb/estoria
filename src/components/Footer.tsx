@@ -35,6 +35,9 @@ import {
 import { activeTarget, chosenTarget, currentDriveStatus, driveAvailableHere } from "@/lib/syncTarget";
 import type { StoryDoc } from "@/types";
 import { storageWarning, useStorageUse } from "@/lib/storageDurability";
+import { isReadOnly, onExternalReadOnly, revertSharedFlag } from "@/lib/readOnly";
+import { useReadOnly } from "@/lib/useReadOnly";
+import { enterReadOnly, leaveReadOnly, leaveReadOnlyOffline, refreshReadOnly, type DocPort } from "@/lib/readOnlyMode";
 
 // Chrome refuses system-adjacent folders (home root, Library, drive roots)
 // with a "contains system files" dialog; a normal subfolder always works.
@@ -140,11 +143,20 @@ function HintCorner({ hint }: { hint: string }) {
   );
 }
 
+/** The store, as the Read only logic (lib/readOnlyMode.ts) sees it. */
+const docPort: DocPort = {
+  getDoc: () => useStore.getState().doc,
+  applyRemote: (doc) => useStore.getState().applyRemoteDoc(doc),
+};
+
 /** Bottom bar: autosave/mirror status + cross-app Sync + canvas hint + attribution. */
 export function Footer() {
   const view = useStore((s) => s.view);
   const replaceDoc = useStore((s) => s.replaceDoc);
   const mergePace = useStore((s) => s.mergePace);
+  // Read only: this window views the project; it never edits or writes to the file.
+  const readOnly = useReadOnly();
+  const [switching, setSwitching] = useState(false);
   // Real persistence status from the storage layer — not a guess from state
   // changes, so a failed write (e.g. storage quota full) is actually visible.
   const [status, setStatus] = useState<SaveStatus>(getSaveStatus());
@@ -249,7 +261,63 @@ export function Footer() {
     doneTimer.current = setTimeout(() => setSyncState("idle"), 2600);
   };
 
+  /** Read only's "Sync": pull the file's latest copy, never write anything. */
+  const runRefresh = async () => {
+    if (syncState === "busy") return;
+    setSyncState("busy");
+    setMsg(null);
+    try {
+      const r = await refreshReadOnly(docPort, { prompt: true, strict: true });
+      if (r.kind === "blocked") {
+        setSyncState("idle");
+        setMsg({ text: r.message, error: true });
+        return;
+      }
+      setMsg({ text: r.kind === "pulled" ? "Refreshed · loaded the latest saved version" : "Already up to date" });
+      setSyncState("done");
+      if (doneTimer.current) clearTimeout(doneTimer.current);
+      doneTimer.current = setTimeout(() => setSyncState("idle"), 2600);
+    } catch (e) {
+      setSyncState("idle");
+      setMsg({ text: e instanceof Error ? e.message : "Couldn't refresh. Nothing was changed.", error: true });
+    }
+  };
+
+  const toggleReadOnly = async () => {
+    if (switching || syncState === "busy") return;
+    setSwitching(true);
+    setMsg(null);
+    try {
+      const r = readOnly ? await leaveReadOnly(docPort) : await enterReadOnly(docPort);
+      if (!r.ok && r.canLeaveOffline) {
+        // Nothing here differs from the last saved version: the person decides.
+        askConfirm({
+          message: "Turn off Read only without checking for newer edits?",
+          detail: `${r.message} Nothing here has changed since it was last saved, and Estoria still won't overwrite newer work in the file.`,
+          confirmLabel: "Turn off anyway",
+          onConfirm: () =>
+            void leaveReadOnlyOffline(docPort).then((o) =>
+              setMsg(o.ok ? { text: "Read only is off. This window may be out of date until you press Sync." } : { text: o.message, error: true })
+            ),
+        });
+        return;
+      }
+      setMsg(
+        r.ok
+          ? r.note
+            ? { text: r.note, error: true }
+            : { text: readOnly ? "Read only is off. This window is up to date and can edit again." : "Read only is on. This window won't change the project or the file." }
+          : { text: r.message, error: true }
+      );
+    } catch (e) {
+      setMsg({ text: e instanceof Error ? e.message : "Couldn't change Read only. Nothing was changed.", error: true });
+    } finally {
+      setSwitching(false);
+    }
+  };
+
   const runSync = async () => {
+    if (isReadOnly()) return runRefresh();
     if (syncState === "busy") return;
     setSyncState("busy");
     setMsg(null);
@@ -382,13 +450,14 @@ export function Footer() {
   // canonical file too — fast-forward only, so it can never clobber changes
   // made on another device (those flip the status to "behind" instead).
   useEffect(() => {
-    if (!pickerSupported && !driveMode) return;
+    // Read only never writes: no listener, no timer, no push on hide.
+    if ((!pickerSupported && !driveMode) || readOnly) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let pending = false;
     let lastPush = 0;
     const push = () => {
-      if (stopped) return;
+      if (stopped || isReadOnly()) return;
       timer = null;
       pending = false;
       lastPush = Date.now();
@@ -418,7 +487,7 @@ export function Footer() {
     // Drive: don't sit on edits when the tab goes away (best effort; a closing
     // tab can't carry a multi-MB upload, H13).
     const onHide = () => {
-      if (driveMode && pending && document.visibilityState === "hidden") {
+      if (driveMode && pending && !isReadOnly() && document.visibilityState === "hidden") {
         if (timer) clearTimeout(timer);
         push();
       }
@@ -430,7 +499,7 @@ export function Footer() {
       document.removeEventListener("visibilitychange", onHide);
       off();
     };
-  }, [pickerSupported, driveMode]);
+  }, [pickerSupported, driveMode, readOnly]);
 
   // Contract's check cadence: on focus + every 5 min (mirrors the Android
   // default), notify-only — the user reviews via the Sync button, changes are
@@ -440,6 +509,18 @@ export function Footer() {
     let stopped = false;
     const check = () => {
       if (stopped || document.visibilityState === "hidden") return;
+      if (isReadOnly()) {
+        // Read only: take what changed in the file (quietly, only here). The
+        // flag is read now, not when the effect was set up.
+        void refreshReadOnly(docPort)
+          .then((r) => {
+            if (stopped) return;
+            if (r.kind === "pulled") setMsg({ text: "Updated · loaded the latest saved version" });
+            else if (r.kind === "blocked" && r.reason === "diverged") setMsg({ text: r.message, error: true });
+          })
+          .catch(() => {});
+        return;
+      }
       void checkRemoteChanged(useStore.getState().doc).then((changed) => {
         if (!stopped && changed) setMirror("behind");
       });
@@ -453,6 +534,45 @@ export function Footer() {
       clearInterval(interval);
     };
   }, [pickerSupported, driveMode]);
+
+  // Another window of this browser flipped the switch: follow it the safe way
+  // (flush before on, pull before off), or put the shared flag back and say why.
+  useEffect(() => {
+    onExternalReadOnly((want) => {
+      void (want ? enterReadOnly(docPort) : leaveReadOnly(docPort)).then((r) => {
+        if (r.ok) {
+          // Say so: this window's mode just changed without a click here.
+          setMsg({
+            text: want
+              ? "Read only was turned on in another window, so this one is read only too."
+              : "Read only was turned off in another window. This window caught up and can edit again.",
+            ...(r.note ? { text: r.note, error: true } : null),
+          });
+          return;
+        }
+        revertSharedFlag();
+        setMsg({ text: `Read only was changed in another window, but this one couldn't follow. ${r.message}`, error: true });
+      });
+    });
+    return () => onExternalReadOnly(null);
+  }, []);
+
+  // Read only, page-wide: tell the window apart (tab title, a class the
+  // stylesheet keys on) and refuse typing into any field. The store refuses the
+  // edits too; this is so nothing looks editable that isn't.
+  useEffect(() => {
+    document.documentElement.classList.toggle("estoria-read-only", readOnly);
+    const base = document.title.replace(/^Read only · /, "");
+    document.title = readOnly ? `Read only · ${base}` : base;
+    if (!readOnly) return;
+    const block = (e: Event) => {
+      const t = e.target as HTMLElement | null;
+      if (!t || t.closest?.("[data-ro-ok]")) return;
+      if (t.matches?.("textarea, input") || t.isContentEditable) e.preventDefault();
+    };
+    document.addEventListener("beforeinput", block, true);
+    return () => document.removeEventListener("beforeinput", block, true);
+  }, [readOnly]);
 
   const failed = status.state === "error";
   const storageUse = useStorageUse();
@@ -491,7 +611,7 @@ export function Footer() {
                       ? ` · backed up to Drive ${ago(backed)}`
                       : "";
   const driveWarn = driveMode && (needsReconnect || driveStale || mirror === "missing");
-  const mirrorSuffix = driveMode ? driveSuffix : folderSuffix;
+  const mirrorSuffix = readOnly ? " · refreshes when you return to this window" : driveMode ? driveSuffix : folderSuffix;
   // Past 80% of browser storage: say so before a save fails (review S7).
   const storageFull = storageWarning(storageUse);
   const saveText = failed
@@ -524,6 +644,15 @@ export function Footer() {
 
   return (
     <div className="scene-bar scene-hide-under-modal flex items-center gap-3 border-t border-rule bg-panel px-4 py-[6px] text-[11px] font-medium text-faint">
+      {readOnly && (
+        <span
+          className="shrink-0 rounded-md border px-[7px] py-[1px] text-[10px] font-semibold uppercase tracking-wide"
+          style={{ borderColor: "var(--soft)", color: "var(--soft)", background: "var(--card)" }}
+          title="This window only views the project. It never changes it or writes to the file."
+        >
+          Read only
+        </span>
+      )}
       <span
         className="flex min-w-0 shrink items-center gap-[6px]"
         style={
@@ -560,7 +689,9 @@ export function Footer() {
             onClick={() => void runSync()}
             disabled={syncState === "busy"}
             title={
-              driveMode
+              readOnly
+                ? "Pick up the latest saved version of this project. Nothing is written to the file"
+                : driveMode
                 ? `Sync this project with its file in your Estoria folder on Google Drive${
                     driveAuth.connectedEmail() ? ` (${driveAuth.connectedEmail()})` : ""
                   }. Also saves a backup copy`
@@ -579,7 +710,17 @@ export function Footer() {
                 : { borderColor: "var(--rule)", background: "var(--card)", color: "var(--soft)" }
             }
           >
-            {syncState === "busy" ? "Syncing..." : syncState === "done" ? "Synced ✓" : "Sync"}
+            {readOnly
+              ? syncState === "busy"
+                ? "Refreshing..."
+                : syncState === "done"
+                  ? "Refreshed ✓"
+                  : "Refresh"
+              : syncState === "busy"
+                ? "Syncing..."
+                : syncState === "done"
+                  ? "Synced ✓"
+                  : "Sync"}
           </button>
           <button
             ref={folderBtnRef}
@@ -606,6 +747,30 @@ export function Footer() {
                 strokeWidth="1.4"
               />
             </svg>
+          </button>
+          <button
+            role="switch"
+            aria-checked={readOnly}
+            onClick={() => void toggleReadOnly()}
+            disabled={switching}
+            title={
+              readOnly
+                ? "Turn off Read only: this window catches up with the file, then can edit again"
+                : "Turn on Read only: this window only views the project and never changes it or the file"
+            }
+            className="flex items-center gap-[6px] rounded-md border border-rule bg-card px-[7px] py-[3px] text-[11px] font-semibold text-soft transition-colors hover:border-faint hover:text-ink disabled:opacity-60"
+          >
+            <span
+              className="relative inline-block h-[10px] w-[18px] rounded-full transition-colors"
+              style={{ background: readOnly ? "var(--soft)" : "var(--rule)" }}
+              aria-hidden
+            >
+              <span
+                className="absolute top-[1px] h-[8px] w-[8px] rounded-full bg-card transition-all"
+                style={{ left: readOnly ? 9 : 1 }}
+              />
+            </span>
+            Read only
           </button>
           {msg && (
             <span

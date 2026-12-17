@@ -17,6 +17,7 @@ import { DEFAULT_PRESET, PRESETS, pageSetupOf, presetById } from "@/lib/pages";
 import { AUTHOR_FIELDS, AUTHOR_LABELS, authorOf } from "@/lib/author";
 import { fileStamp, parseCopyName, writeRotatingBackup } from "@/lib/backup";
 import { getLastSynced, setLastSynced } from "@/lib/syncBaseline";
+import { assertWritable, isReadOnly } from "@/lib/readOnly";
 import { DriveAccountChangedError } from "@/lib/driveErrors";
 import {
   forgetSyncFolder,
@@ -258,6 +259,7 @@ export type SyncOutcome =
  */
 export function syncProject(doc: StoryDoc): Promise<SyncOutcome> {
   return locked(async () => {
+    assertWritable(); // a read-only window refreshes (`pullOnly`), it never syncs
     const folder = await getSyncFolder({ requestPermission: true });
     if (!folder) return { kind: "no-folder" };
 
@@ -376,6 +378,7 @@ export function resolveConflict(
   expectRev?: string
 ): Promise<ResolveReceipt> {
   return locked(async () => {
+    assertWritable();
     const folder = await getSyncFolder({ requestPermission: true });
     if (!folder) throw new Error("The sync folder is no longer available.");
 
@@ -441,6 +444,8 @@ export function resolveConflict(
 export function pushCanonicalIfSafe(
   doc: StoryDoc
 ): Promise<"created" | "updated" | "in-sync" | "behind" | "unlinked" | "missing" | "account-changed" | "unavailable"> {
+  // A read-only window never writes, in the background or otherwise.
+  if (isReadOnly()) return Promise.resolve("unavailable" as const);
   return locked(async () => {
     const folder = await getSyncFolder();
     if (!folder) return "unavailable" as const;
@@ -507,6 +512,120 @@ export async function checkRemoteChanged(doc: StoryDoc): Promise<boolean> {
   }
 }
 
+// ---- Read only: pull, never write -----------------------------------------------
+
+export type PullOutcome =
+  | { kind: "no-folder" }
+  /** Drive: this project has no linked file on this device. A viewer never links or creates one. */
+  | { kind: "needs-link"; fileName: string }
+  /** A folder with no live file for this project yet. */
+  | { kind: "no-file"; fileName: string }
+  | { kind: "account-changed"; from: string; to: string }
+  | { kind: "up-to-date" }
+  /**
+   * This window holds edits that are not in the file (it matches neither the
+   * last saved version nor any copy this browser has viewed). Nothing is pulled:
+   * a pull would discard them.
+   */
+  | { kind: "diverged" }
+  /**
+   * The file's copy, for the caller to apply to the viewer's local state. The
+   * caller must call `commit()` once it HAS applied it: only then is the copy
+   * recorded as taken (a failed or abandoned apply must leave the record alone).
+   */
+  | { kind: "pulled"; doc: StoryDoc; commit: (applied: StoryDoc) => Promise<void> };
+
+// ---- Which local copies are "unmodified" (so a pull can't lose anything) -----------
+
+const viewedKey = (docId: string) => `estoria:readOnly:viewed:${docId}`;
+const VIEWED_KEEP = 24;
+
+/**
+ * Remember that this browser's copy had this fingerprint when it matched the
+ * file (just pulled, or just flushed on entering Read only). Kept in
+ * localStorage, shared by the tabs of this browser, so a tab that fell behind
+ * another tab's pull still recognizes its own copy as untouched.
+ */
+export function noteViewed(docId: string, hash: string): void {
+  try {
+    const cur = JSON.parse(localStorage.getItem(viewedKey(docId)) ?? "[]") as string[];
+    const next = [hash, ...cur.filter((h) => h !== hash)].slice(0, VIEWED_KEEP);
+    localStorage.setItem(viewedKey(docId), JSON.stringify(next));
+  } catch {
+    // Without the note, the check falls back to the last saved version alone.
+  }
+}
+
+/** True when this copy matches the last saved version or a copy this browser has viewed. */
+export function isUnmodifiedHere(target: "folder" | "drive", docId: string, hash: string): boolean {
+  if (getLastSynced(target, docId) === hash) return true;
+  try {
+    return (JSON.parse(localStorage.getItem(viewedKey(docId)) ?? "[]") as string[]).includes(hash);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Per tab, in memory: the file version this tab last applied, by project. The
+ * quiet focus check skips a version it already took. It is deliberately not the
+ * shared "last agreed" note (localStorage), which every tab of this browser
+ * reads: another tab recording a version must not make this tab think it has it.
+ */
+const appliedHere = new Map<string, string>();
+
+/**
+ * The read-only window's whole sync: read the project's live file and, when it
+ * differs, hand its copy back to be applied. Remote wins (a viewer's local
+ * state is disposable). It performs NO writes of any kind: no live write, no
+ * rotating backup (not even the usual "before-pull" one), no conflict copy, no
+ * file creation, and it never returns a conflict. Only this browser's own
+ * "last agreed" note (localStorage) is updated.
+ *
+ * `strict` (Refresh, turning Read only off): any difference pulls. Without it
+ * (focus and the 5 minute check) a file already taken once is not applied
+ * again, so a focus never reloads a copy the window already shows.
+ */
+export function pullOnly(doc: StoryDoc, opts: { prompt?: boolean; strict?: boolean } = {}): Promise<PullOutcome> {
+  return locked(async () => {
+    const folder = await getSyncFolder({ requestPermission: !!opts.prompt });
+    if (!folder) return { kind: "no-folder" } as const;
+
+    const fileName = canonicalFileName(doc);
+    let read: Awaited<ReturnType<typeof readCanonical>>;
+    try {
+      read = await readCanonical(folder, doc.id, fileName);
+    } catch (e) {
+      if (e instanceof DriveAccountChangedError) return { kind: "account-changed", from: e.from, to: e.to } as const;
+      throw e;
+    }
+    if (read === "unlinked") return { kind: "needs-link", fileName } as const;
+    if (!read) return { kind: "no-file", fileName } as const;
+
+    const remote = read.doc;
+    const remoteHash = await fingerprint(remote);
+    const localHash = await fingerprint(doc);
+    if (remoteHash === localHash) {
+      setLastSynced(folder.target, doc.id, remoteHash);
+      appliedHere.set(doc.id, remoteHash);
+      noteViewed(doc.id, localHash);
+      return { kind: "up-to-date" } as const;
+    }
+    // Belt and braces: never replace a copy that holds edits the file lacks.
+    if (!isUnmodifiedHere(folder.target, doc.id, localHash)) return { kind: "diverged" } as const;
+    if (!opts.strict && remoteHash === appliedHere.get(doc.id)) return { kind: "up-to-date" } as const;
+
+    // Same bookkeeping as a normal pull, minus every write, and only once applied.
+    const commit = async (applied: StoryDoc) => {
+      setLastSynced(folder.target, remote.id, remoteHash);
+      appliedHere.set(remote.id, remoteHash);
+      noteViewed(remote.id, await fingerprint(applied));
+      if (remote.id !== doc.id) folder.moveProject?.(doc.id, remote.id);
+    };
+    return { kind: "pulled", doc: remote, commit } as const;
+  });
+}
+
 // ---- Folder history (list + restore) --------------------------------------------
 
 export interface ProjectFileInfo {
@@ -560,6 +679,7 @@ export function restoreFromFile(
   fileName: string
 ): Promise<{ doc: StoryDoc; backedUpAs: string }> {
   return locked(async () => {
+    assertWritable(); // writes a backup of the current state first
     const folder = await getSyncFolder({ requestPermission: true });
     if (!folder) throw new Error("The Estoria folder is no longer available.");
 
@@ -593,6 +713,7 @@ export function restoreFromFile(
 /** Write a saved copy to the Estoria folder too. Resolves to the file's name, or null when it wasn't written. */
 export async function writeSavedCopyFile(doc: StoryDoc): Promise<string | null> {
   try {
+    if (isReadOnly()) return null;
     const folder = await getSyncFolder({ requestPermission: false });
     if (!folder || !doc.savedCopy) return null;
     const name = `${slugify(doc.projectTitle || "story")}-saved-${doc.savedCopy.reason}-${fileStamp()}.estoria.json`;

@@ -1321,6 +1321,63 @@ extensions that go beyond the original to-do.** The web behavior is now:
   file contract above is unchanged by these extensions (rotation and mirrors
   are device-local behavior), so nothing breaks while Android catches up.
 
+### Read only (a per-browser viewer, added 2026-12-17)
+
+A footer switch, "Read only", after Sync and the folder button. It makes one
+browser a viewer: it picks up what the other window saves, and it can never
+change the project or write to the sync target. Built for keeping a reference
+chapter open in a second browser while writing in the first.
+
+- **Where it lives.** One localStorage key (`estoria:readOnly`, `lib/readOnly.ts`)
+  in this browser. Never in `doc`, the persisted store, or anything that reaches
+  Drive or Android; the file format is untouched. Two windows of the *same*
+  browser share it (so they can't be one viewer and one writer; use two browsers).
+- **What it looks like.** A "Read only" pill at the start of the footer, a tab
+  title prefixed "Read only · ", text fields refuse typing (`beforeinput` blocked
+  page-wide; opt out a field with `data-ro-ok`), caret and grab cursors turned off.
+- **Edit guard (store).** `useStore` wraps `set`: while on, any update that
+  changes `doc` or `projectStash` is dropped whole (so adding, deleting, dragging,
+  renaming, switching project or book, saved copies are all no-ops). View-only
+  state (zoom, view, selection, theme) still works. `applyRemoteDoc` is the one
+  exemption, and is only called with a copy pulled from the file; `replaceDoc`
+  stays guarded. `applyRemoteDoc` keeps the open view and chapter when that
+  chapter still exists, because it runs on every focus.
+- **Zero writes.** Guarded at four levels: the Drive client refuses any non-GET
+  request; `DriveFolder.guard()` and `LocalFolder.write/remove` refuse; `sync.ts`
+  refuses `syncProject`, `resolveConflict`, `restoreFromFile`, the background push
+  and saved copies; the footer registers no push listener, timer or on-hide push.
+  So: no push, no conflict "keep mine", no rotating or before-pull backups, no
+  saved copies, no creating a project or file, no restore (the button is hidden).
+- **Refresh.** Sync reads "Refresh" and is pull only (`pullOnly` in `lib/sync.ts`):
+  file ahead, take it; equal, nothing; never a conflict dialog. The file wins
+  over any local divergence. Only the local "last agreed" note is updated.
+  An unlinked project is explained (turn Read only off and press Sync to link it).
+- **Auto-pull.** On window focus and the 5 minute check, only while read only
+  (the flag is read when the check fires, `refreshReadOnly` no-ops otherwise).
+  A copy already taken is not applied again.
+- **Turning on.** If this browser has changes the file doesn't (local fingerprint
+  differs from the last agreed one), they are pushed first the normal safe way. If
+  that can't finish (file changed too, offline, not linked, not connected) the
+  switch refuses and says why; nothing is discarded. With no folder or Drive set
+  up there is nothing to protect, so it just switches.
+- **Turning off.** The file is pulled first (strict compare, file wins), then
+  editing resumes. If it can't be read, Read only stays on.
+- **Safety rules added in review.** Turning on never succeeds while this browser
+  holds edits the file lacks: it asks for folder access (the switch is a click),
+  flushes, or refuses. Opening a chapter, closing it and opening panels are view
+  state only (no layout seeding, no pruning of `doc`). A pull is recorded as taken
+  only after it is applied; the quiet focus check uses a per-tab in-memory marker,
+  not the shared note. A flip from another tab of the browser runs the same
+  flush-or-refuse / pull logic in this tab, or the shared flag is put back. Turning
+  off while the file can't be read is offered (with a confirm) only when this copy
+  matches the last saved version. Switching book or draft is blocked. A pull
+  (load, focus, Refresh, turning off) never replaces a copy holding edits the
+  file lacks (it must match the last saved version or a copy this browser has
+  viewed): it says so and keeps them. A window turned on or off by another tab
+  says so in the footer.
+- **Tests.** `lib/readOnly.test.ts`, `lib/readOnlyStorage.test.ts` (fake Drive; no write calls across load, focus,
+  Refresh equal/ahead, an edit; the guard and its pull exemption; on/off flows).
+
 ### Hosting migration (updated 2026-07-02 — see Session 22)
 
 - **The app is served same-origin, and no longer embedded.** The built app is

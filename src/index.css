@@ -382,3 +382,15 @@ body {
     display: none !important;
   }
 }
+
+/* Read only (lib/readOnly.ts): nothing looks editable that isn't. */
+html.estoria-read-only textarea,
+html.estoria-read-only input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
+  caret-color: transparent;
+  cursor: default;
+}
+html.estoria-read-only .cursor-grab,
+html.estoria-read-only .cursor-grabbing,
+html.estoria-read-only [draggable="true"] {
+  cursor: default !important;
+}

@@ -101,6 +101,7 @@ export class FakeDrive {
         return f.content;
       },
       async createFolder(name, parent) {
+        self.calls.push(`createFolder:${name}`);
         const id = self.put(parent ?? "root", name, "", FOLDER_MIME);
         return self.meta(files.get(id)!);
       },

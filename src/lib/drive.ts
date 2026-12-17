@@ -1,5 +1,6 @@
 import { driveAuth } from "@/lib/driveAuth";
 import { DriveOfflineError, DriveRequestError } from "@/lib/driveErrors";
+import { assertWritable } from "@/lib/readOnly";
 
 /**
  * Google Drive v3 over plain fetch: the handful of calls a `DriveFolder`
@@ -52,6 +53,8 @@ const backoff = (attempt: number) => Math.min(1000 * 2 ** attempt, 5 * 60 * 1000
 export function createDrive(deps: DriveDeps) {
   async function request(url: string, init: RequestInit, opts: { retry?: boolean } = {}): Promise<Response> {
     const retry = opts.retry ?? true;
+    // Last line of defense for a read-only window: nothing but a read leaves it.
+    if ((init.method ?? "GET").toUpperCase() !== "GET") assertWritable();
     let refreshedToken = false;
     for (let attempt = 0; ; attempt++) {
       const token = await deps.getToken();

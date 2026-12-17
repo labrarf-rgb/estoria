@@ -1,5 +1,6 @@
 import { forgetBackupDir, getBackupDir, type BackupDirHandle } from "@/lib/backup";
 import { driveSyncFolder } from "@/lib/driveFolder";
+import { assertWritable } from "@/lib/readOnly";
 import { activeTarget } from "@/lib/syncTarget";
 
 /**
@@ -103,6 +104,7 @@ export class LocalFolder implements SyncFolder {
   }
 
   async write(name: string, text: string): Promise<void> {
+    assertWritable();
     try {
       const fh = await this.dir.getFileHandle(name, { create: true });
       const w = await fh.createWritable();
@@ -128,6 +130,7 @@ export class LocalFolder implements SyncFolder {
   }
 
   async remove(name: string): Promise<void> {
+    assertWritable();
     try {
       await this.dir.removeEntry(name);
     } catch (e) {
