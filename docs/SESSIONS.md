@@ -7127,3 +7127,18 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
 - **Verified:** `npm test` 566, typecheck and build clean. #1 and the live
   count checked in the built-in browser on a scratch story, with the sync
   simulated. Ray tested #1 and #5 locally. Not tested: a real Drive sync.
+
+### 2026-12-17 — Read only mode for a second browser (9e09638)
+
+- **What:** a per-browser **Read only** switch in the footer, for a second
+  browser that should follow the first without ever overwriting it. While on,
+  the browser pulls on focus and Refresh pulls only.
+- **Safety rules:** zero Drive writes while on. Refresh is pull-only. Turning
+  it on flushes unsaved edits first, or refuses if they cannot be flushed.
+  Turning it off pulls. A pull never lands over unsaved edits. The flag is
+  per browser, not part of the story.
+- **Code:** `src/lib/readOnly.ts`, `readOnlyMode.ts`, `useReadOnly.ts`, with
+  guards in `sync.ts`, `drive.ts`, `driveFolder.ts`, `syncFolder.ts`; footer
+  and sync list UI follow it. SPECS.md updated.
+- **Verified:** `npm test` 596, typecheck and build clean. Not tested: two
+  real browsers against live Drive.
