@@ -15,7 +15,7 @@ export interface ReadOnlyNotice {
 }
 
 /** A notice older than this isn't shown when Settings is opened again. */
-export const NOTICE_TTL_MS = 30_000;
+export const NOTICE_TTL_MS = 5_000;
 
 let notice: ReadOnlyNotice | null = null;
 const noticeSubs = new Set<() => void>();
@@ -23,8 +23,22 @@ const noticeSubs = new Set<() => void>();
 export function getReadOnlyNotice(): ReadOnlyNotice | null {
   return notice;
 }
+let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 export function setReadOnlyNotice(n: { text: string; error?: boolean } | null, now = Date.now()): void {
+  if (noticeTimer) clearTimeout(noticeTimer);
+  noticeTimer = null;
   notice = n ? { ...n, at: now } : null;
+  if (notice) {
+    // Expire on a timer and tell subscribers: nothing else re-renders the row when the TTL passes.
+    const mine = notice;
+    noticeTimer = setTimeout(() => {
+      noticeTimer = null;
+      if (notice === mine) {
+        notice = null;
+        noticeSubs.forEach((f) => f());
+      }
+    }, NOTICE_TTL_MS);
+  }
   noticeSubs.forEach((f) => f());
 }
 export function subscribeReadOnlyNotice(f: () => void): () => void {

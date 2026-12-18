@@ -40,6 +40,28 @@ describe("Read only settings UI state", () => {
     off();
   });
 
+  it("clears the notice on a timer and notifies subscribers; a new notice resets the timer", () => {
+    vi.useFakeTimers();
+    try {
+      const seen = vi.fn();
+      const off = subscribeReadOnlyNotice(seen);
+      setReadOnlyNotice({ text: "one" });
+      expect(seen).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(NOTICE_TTL_MS - 1000);
+      setReadOnlyNotice({ text: "two" });
+      expect(seen).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(NOTICE_TTL_MS - 1000); // past the first timer, not the second
+      expect(getReadOnlyNotice()?.text).toBe("two");
+      expect(seen).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(1000);
+      expect(getReadOnlyNotice()).toBeNull();
+      expect(seen).toHaveBeenCalledTimes(3);
+      off();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("blocks the switch while switching or syncing, across remounts", () => {
     const seen = vi.fn();
     const off = subscribeBusy(seen);

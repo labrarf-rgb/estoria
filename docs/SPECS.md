@@ -1354,7 +1354,7 @@ chapter open in a second browser while writing in the first.
   (`enterReadOnly` flush-or-refuse, `leaveReadOnly` pull-first, the offline
   "turn off anyway" confirm). Every refusal or result is printed right under the
   switch (state in `lib/readOnlyUi.ts`, so it survives the menu closing behind
-  the confirm; shown for 30 s). Shown only where Sync is (folder access or
+  the confirm; shown for 5 s). Shown only where Sync is (folder access or
   Drive), as the footer switch was.
 - **What it looks like.** A "Read only" label at the start of the footer, shown
   only while it is on; clicking it opens Settings at the switch (focused). A tab

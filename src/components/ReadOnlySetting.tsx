@@ -101,11 +101,6 @@ export function ReadOnlySetting() {
         aria-describedby="read-only-hint"
         onClick={() => void toggle()}
         disabled={blocked}
-        title={
-          readOnly
-            ? "Turn off Read only: this window catches up with the file, then can edit again"
-            : "Turn on Read only: this window only views the project and never changes it or the file"
-        }
         className="flex w-full items-center justify-between gap-[10px] rounded-lg py-[3px] text-left hover:text-ink disabled:opacity-60"
       >
         <span className="text-[12.5px] font-semibold text-ink">{READ_ONLY_COPY.title}</span>
