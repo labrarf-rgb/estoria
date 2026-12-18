@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useStore } from "@/store/useStore";
+import { useStore, selectLayoutBooks } from "@/store/useStore";
 import { readImageForStorage } from "@/lib/files";
 import { BOOK_W, BOOK_H, BOOK_GAP_X, timelineBookPositions, fitBooksToContent } from "@/lib/layout";
 import { CardCutout, useCardHeights } from "@/components/ui/CardCutout";
@@ -41,6 +41,10 @@ function overSlot(slot: { x: number; y: number }, cx: number, cy: number): boole
  *  labeled lines. Double-click a book to drill into its chapter board. */
 export function SeriesMap() {
   const doc = useStore((s) => s.doc);
+  // Book positions come from here in map mode: in Read only this carries the
+  // window's temporary arrangement (lib/tempArrange.ts), else it is `doc.books`.
+  const books = useStore(selectLayoutBooks);
+  const tempN = useStore((s) => s.tempLayout?.n ?? 0);
   const enterBook = useStore((s) => s.enterBook);
   const moveBook = useStore((s) => s.moveBook);
   const reorderBook = useStore((s) => s.reorderBook);
@@ -104,7 +108,7 @@ export function SeriesMap() {
   const timeline = view === "timeline";
   let bookPos: { id: string; x: number; y: number }[];
   if (!timeline) {
-    bookPos = doc.books.map((b) => ({ id: b.id, x: b.x ?? 0, y: b.y ?? 0 }));
+    bookPos = books.map((b) => ({ id: b.id, x: b.x ?? 0, y: b.y ?? 0 }));
   } else if (timelineDragId && timelineOverIdx !== null) {
     const dragged = doc.books.find((b) => b.id === timelineDragId);
     const others = doc.books.filter((b) => b.id !== timelineDragId);
@@ -148,7 +152,7 @@ export function SeriesMap() {
             setDragMoved(true);
             const cx = x + BOOK_W / 2;
             const cy = y + BOOK_H / 2;
-            const books = useStore.getState().doc.books;
+            const books = selectLayoutBooks(useStore.getState());
             const hit = books.find(
               (b) => b.id !== drag.current!.id && cx >= b.x && cx <= b.x + BOOK_W && cy >= b.y && cy <= b.y + BOOK_H
             );
@@ -212,7 +216,7 @@ export function SeriesMap() {
         // cancel above means a drag ending in the same frame as its last move
         // never ran one — so they can be a frame stale, or never set at all on
         // a quick flick. Same reason the board re-tests at release.
-        const books0 = useStore.getState().doc.books;
+        const books0 = selectLayoutBooks(useStore.getState());
         const cx = finalPos.x + BOOK_W / 2;
         const cy = finalPos.y + BOOK_H / 2;
         const targetId =
@@ -298,8 +302,18 @@ export function SeriesMap() {
     if (seriesArrangeN === prevSeriesArrange.current) return;
     prevSeriesArrange.current = seriesArrangeN;
     const vp = viewportRef.current;
-    if (vp) setCam(fitBooksToContent(useStore.getState().doc.books, vp.clientWidth, vp.clientHeight));
+    if (vp) setCam(fitBooksToContent(selectLayoutBooks(useStore.getState()), vp.clientWidth, vp.clientHeight));
   }, [seriesArrangeN]);
+
+  // Read only: re-fit when a window-only arrangement is made or cleared (not
+  // when a refresh re-derives it).
+  const prevTempN = useRef(tempN);
+  useEffect(() => {
+    if (tempN === prevTempN.current) return;
+    prevTempN.current = tempN;
+    const vp = viewportRef.current;
+    if (vp) setCam(fitBooksToContent(selectLayoutBooks(useStore.getState()), vp.clientWidth, vp.clientHeight));
+  }, [tempN]);
 
   // Wheel: zoom on the map, scroll-pan on the timeline (mirrors the book board,
   // so the series timeline scrolls down like the chapter timeline does).
@@ -321,7 +335,7 @@ export function SeriesMap() {
   }, [timeline, orient]);
 
   // Drawn only mid-drag on the map: a target, not furniture.
-  const endGhost = !timeline && mapDragId && dragMoved ? bookEndSlot(doc.books, mapDragId) : null;
+  const endGhost = !timeline && mapDragId && dragMoved ? bookEndSlot(books, mapDragId) : null;
 
   const chapterCount = (bookId: string) =>
     bookId === doc.activeBookId
@@ -466,7 +480,7 @@ export function SeriesMap() {
           </div>
         )}
 
-        {doc.books.map((b, i) => {
+        {books.map((b, i) => {
           const isActive = b.id === doc.activeBookId;
           const isConnectSource = connectFrom === b.id;
           const p = posById[b.id] ?? { x: 0, y: 0 };

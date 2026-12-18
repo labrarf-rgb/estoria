@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useStore } from "@/store/useStore";
+import { useStore, selectLayoutChapters } from "@/store/useStore";
 import { wordsMeta } from "@/lib/manuscript";
 import { countParts } from "@/lib/piece";
 import { CARD_W, CARD_H, GRID_GAP_X, fitToContent, type Camera } from "@/lib/layout";
@@ -69,6 +69,10 @@ function overSlot(slot: { x: number; y: number }, cx: number, cy: number): boole
  */
 export function Board() {
   const doc = useStore((s) => s.doc);
+  // Card positions come from here, never from `doc.chapters` directly: in Read
+  // only this carries the window's temporary arrangement (lib/tempArrange.ts).
+  const chapters = useStore(selectLayoutChapters);
+  const tempN = useStore((s) => s.tempLayout?.n ?? 0);
   const zoom = useStore((s) => s.zoom);
   const panX = useStore((s) => s.panX);
   const panY = useStore((s) => s.panY);
@@ -90,6 +94,8 @@ export function Board() {
   // Live interaction state kept in refs to avoid stale closures in listeners.
   const drag = useRef<{ id: string; mx: number; my: number; ox: number; oy: number } | null>(null);
   const pan = useRef<{ mx: number; my: number; px: number; py: number } | null>(null);
+  const chaptersRef = useRef(chapters);
+  chaptersRef.current = chapters;
   const cam = useRef<Camera>({ zoom, panX, panY });
   cam.current = { zoom, panX, panY };
 
@@ -156,7 +162,7 @@ export function Board() {
             setDragMoved(true);
             const cx = x + CARD_W / 2;
             const cy = y + CARD_H / 2;
-            const chapters = useStore.getState().doc.chapters;
+            const chapters = selectLayoutChapters(useStore.getState());
             const hit = chapters.find(
               (c) => c.id !== drag.current!.id && cx >= c.x && cx <= c.x + CARD_W && cy >= c.y && cy <= c.y + CARD_H
             );
@@ -215,7 +221,7 @@ export function Board() {
         if (!click) {
           const cx = finalPos.x + CARD_W / 2;
           const cy = finalPos.y + CARD_H / 2;
-          const chapters = useStore.getState().doc.chapters;
+          const chapters = selectLayoutChapters(useStore.getState());
           targetId =
             chapters.find(
               (c) =>
@@ -235,7 +241,7 @@ export function Board() {
         setDragMoved(false);
         if (click) openChapter(draggedId);
         if (targetId || endAnchorId) {
-          const chapters = useStore.getState().doc.chapters;
+          const chapters = selectLayoutChapters(useStore.getState());
           const dragged = chapters.find((c) => c.id === draggedId);
           const target = targetId ? chapters.find((c) => c.id === targetId) ?? null : null;
           // Dragging a card that is part of a selection moves the whole
@@ -330,33 +336,33 @@ export function Board() {
   // default book id ("book-1"), which used to leave a stale camera on switch.
   const activeBookId = doc.activeBookId;
   const docId = doc.id;
-  const prevCount = useRef(doc.chapters.length);
+  const prevCount = useRef(chapters.length);
   useEffect(() => {
     const vp = viewportRef.current;
     if (!vp) return;
-    setCamera(fitToContent(doc.chapters, vp.clientWidth, vp.clientHeight));
-    prevCount.current = doc.chapters.length;
+    setCamera(fitToContent(chapters, vp.clientWidth, vp.clientHeight));
+    prevCount.current = chapters.length;
     // Re-fit on mount and on project/book change only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docId, activeBookId]);
 
   // When a newly added chapter lands off-screen, auto fit-to-screen.
   useEffect(() => {
-    const n = doc.chapters.length;
+    const n = chapters.length;
     const grew = n > prevCount.current;
     prevCount.current = n;
     if (!grew) return;
     const vp = viewportRef.current;
     if (!vp) return;
-    const last = doc.chapters[n - 1];
+    const last = chapters[n - 1];
     const c = cam.current;
     const sx = c.panX + last.x * c.zoom;
     const sy = c.panY + last.y * c.zoom;
     const visible =
       sx >= 0 && sy >= 0 && sx + CARD_W * c.zoom <= vp.clientWidth && sy + CARD_H * c.zoom <= vp.clientHeight;
-    if (!visible) setCamera(fitToContent(doc.chapters, vp.clientWidth, vp.clientHeight));
+    if (!visible) setCamera(fitToContent(chapters, vp.clientWidth, vp.clientHeight));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc.chapters.length]);
+  }, [chapters.length]);
 
   // Auto-arrange also fits the arranged grid to the visible board, so the result
   // is always on-screen. (The grid/jitter behaviour itself is unchanged.)
@@ -366,18 +372,29 @@ export function Board() {
     prevArrange.current = arrangeN;
     if (!grew) return;
     const vp = viewportRef.current;
-    if (vp) setCamera(fitToContent(doc.chapters, vp.clientWidth, vp.clientHeight));
+    if (vp) setCamera(fitToContent(chaptersRef.current, vp.clientWidth, vp.clientHeight));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [arrangeN]);
 
+  // Read only: re-fit when a window-only arrangement is made or cleared (not
+  // when a refresh re-derives it, which would yank the camera around).
+  const prevTempN = useRef(tempN);
+  useEffect(() => {
+    if (tempN === prevTempN.current) return;
+    prevTempN.current = tempN;
+    const vp = viewportRef.current;
+    if (vp) setCamera(fitToContent(chaptersRef.current, vp.clientWidth, vp.clientHeight));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tempN]);
+
   const posById: Record<string, { x: number; y: number }> = {};
-  doc.chapters.forEach((c) => (posById[c.id] = { x: c.x, y: c.y }));
+  chapters.forEach((c) => (posById[c.id] = { x: c.x, y: c.y }));
 
   // Each card's real box for the connector cut-outs: cards have only a minHeight.
   const { heights: cardHeights, refFor: cardRef } = useCardHeights();
   const cutRects = useMemo(
-    () => doc.chapters.map((c) => ({ x: c.x, y: c.y, w: CARD_W, h: cardHeights[c.id] ?? CARD_H, r: 12, rot: c.rot })),
-    [doc.chapters, cardHeights],
+    () => chapters.map((c) => ({ x: c.x, y: c.y, w: CARD_W, h: cardHeights[c.id] ?? CARD_H, r: 12, rot: c.rot })),
+    [chapters, cardHeights],
   );
 
   const onCardDown = (e: React.MouseEvent, ch: Chapter) => {
@@ -409,7 +426,7 @@ export function Board() {
 
   // Drawn only mid-drag: it is a target, not furniture, and a permanent ghost
   // card past the end of the book would read as a chapter that isn't there.
-  const endGhost = dragId && dragMoved ? endSlot(doc.chapters, movingSet(selected, dragId)) : null;
+  const endGhost = dragId && dragMoved ? endSlot(chapters, movingSet(selected, dragId)) : null;
 
   const charById = (id: string) => doc.characters.find((c) => c.id === id);
   const castOf = (c: Chapter) => c.chars.flatMap((id) => charById(id) ?? []);
@@ -488,7 +505,7 @@ export function Board() {
         )}
 
         {/* Chapter cards */}
-        {doc.chapters.map((c) => {
+        {chapters.map((c) => {
           const p = posById[c.id];
           if (!p) return null;
           return (

@@ -33,6 +33,7 @@ import { PaceModal } from "@/components/modals/PaceModal";
 import { InstallModal } from "@/components/modals/InstallModal";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { UpdateToast } from "@/components/UpdateToast";
+import { TempArrangeNote } from "@/components/TempArrangeNote";
 import { SceneBackground } from "@/components/backgrounds";
 import { paperTile } from "@/components/backgrounds/paper";
 import { sceneToShow } from "@/lib/look";
@@ -147,6 +148,7 @@ export function App() {
           else on screen is safe to act on. See components/Recovery.tsx. */}
       <Recovery />
       <UpdateToast />
+      <TempArrangeNote />
     </div>
   );
 }

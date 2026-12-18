@@ -6,6 +6,7 @@ import {
   type Asset,
   type AuthorDetails,
   type BookData,
+  type BookMeta,
   type Chapter,
   type ChartPos,
   type Character,
@@ -36,7 +37,8 @@ import {
   type ChapterJoin,
 } from "@/lib/piece";
 import { writeSavedCopyFile } from "@/lib/sync";
-import { isApplyingRemote, isReadOnly, whileApplyingRemote } from "@/lib/readOnly";
+import { isApplyingRemote, isReadOnly, subscribeReadOnly, whileApplyingRemote } from "@/lib/readOnly";
+import { appliesToBoard, appliesToSeries, layoutBooks, layoutChapters, type TempLayout } from "@/lib/tempArrange";
 import { refreshStorageUse } from "@/lib/storageDurability";
 import {
   bringIn,
@@ -192,6 +194,13 @@ interface UiState {
   arrangeN: number;
   /** Bumps on each series-map auto-arrange, so the map can re-fit its camera. */
   seriesArrangeN: number;
+  /**
+   * Read only: this window's own Auto-arrange (lib/tempArrange.ts). View state
+   * outside `doc`; never persisted, never saved. null = show the saved layout.
+   */
+  tempLayout: TempLayout | null;
+  /** The note was dismissed (the layout stays); a new Auto-arrange shows it again. */
+  tempNoteDismissed: boolean;
   /** Last reported board viewport size, used to size auto-arrange. */
   boardW: number;
   boardH: number;
@@ -519,6 +528,13 @@ interface StoreState extends UiState {
   storyTemplateSeq: number;
   replaceDoc: (doc: StoryDoc) => void;
   applyRemoteDoc: (doc: StoryDoc) => void;
+  /** Read only: Auto-arrange this window only; `doc` is never touched (lib/tempArrange.ts). */
+  tempArrangeBoard: () => void;
+  tempArrangeSeries: () => void;
+  /** "Show saved layout". */
+  clearTempLayout: () => void;
+  /** Hide the note only; the window-only layout stays. */
+  dismissTempNote: () => void;
 
   // ---- Pace (lib/paceLog.ts) ----
   /** Fold another copy's Pace log into this project's, cell by cell, without reloading anything. */
@@ -952,6 +968,8 @@ const initialUi: UiState = {
   panY: 28,
   arrangeN: 0,
   seriesArrangeN: 0,
+  tempLayout: null,
+  tempNoteDismissed: false,
   boardW: 0,
   boardH: 0,
   dragId: null,
@@ -1726,6 +1744,41 @@ export const useStore = create<StoreState>()(
           const { chapters, arrangeN } = autoArrange(s.doc.chapters, s.arrangeN, cols);
           return { doc: { ...s.doc, chapters }, arrangeN, view: "board" };
         }),
+
+      // Read only: arrange this window without touching `doc` (see lib/tempArrange.ts).
+      tempArrangeBoard: () =>
+        set((s) => {
+          const t = s.tempLayout;
+          const same = appliesToBoard(t, s.doc.id, s.doc.activeBookId);
+          return {
+            tempLayout: {
+              kind: "board",
+              n: same ? t.n + 1 : 1,
+              cols: bestColumns(s.doc.chapters.length, s.boardW, s.boardH),
+              docId: s.doc.id,
+              bookId: s.doc.activeBookId,
+            },
+            tempNoteDismissed: false,
+            view: "board",
+          };
+        }),
+      tempArrangeSeries: () =>
+        set((s) => {
+          const t = s.tempLayout;
+          const same = appliesToSeries(t, s.doc.id);
+          return {
+            tempLayout: {
+              kind: "series",
+              n: same ? t.n + 1 : 1,
+              cols: bestBookColumns(s.doc.books.length, s.boardW, s.boardH),
+              docId: s.doc.id,
+              bookId: s.doc.activeBookId,
+            },
+            tempNoteDismissed: false,
+          };
+        }),
+      clearTempLayout: () => set((s) => (s.tempLayout ? { tempLayout: null, tempNoteDismissed: false } : s)),
+      dismissTempNote: () => set({ tempNoteDismissed: true }),
 
       setBoardSize: (w, h) => set({ boardW: w, boardH: h }),
 
@@ -3310,3 +3363,31 @@ export const useStore = create<StoreState>()(
 // race where hydration finished before this module got here.
 useStore.persist.onFinishHydration(() => markHydrated());
 if (useStore.persist.hasHydrated()) markHydrated();
+
+// Read only's window-only arrangement (lib/tempArrange.ts) belongs to one
+// project and book in one Read only session: drop it when any of those change.
+useStore.subscribe((s, prev) => {
+  if (s.tempLayout && (s.doc.id !== prev.doc.id || s.doc.activeBookId !== prev.doc.activeBookId)) {
+    useStore.setState({ tempLayout: null, tempNoteDismissed: false });
+  }
+});
+let stopWatchingReadOnly: (() => void) | null = null;
+/** Clear the window-only arrangement when Read only goes off (re-callable: tests reset the listeners). */
+export function watchReadOnlyForTempLayout(): void {
+  stopWatchingReadOnly?.();
+  stopWatchingReadOnly = subscribeReadOnly(() => {
+    if (!isReadOnly() && useStore.getState().tempLayout) useStore.setState({ tempLayout: null, tempNoteDismissed: false });
+  });
+}
+watchReadOnlyForTempLayout();
+
+/**
+ * THE way to read card positions for display and hit-testing: the chapters of
+ * the open book with this window's temporary arrangement applied when one is
+ * active (Read only), else exactly `doc.chapters`.
+ */
+export const selectLayoutChapters = (s: StoreState): Chapter[] =>
+  layoutChapters(s.doc.chapters, s.tempLayout, s.doc.id, s.doc.activeBookId);
+/** The same for the series map's books. */
+export const selectLayoutBooks = (s: StoreState): BookMeta[] =>
+  layoutBooks(s.doc.books, s.tempLayout, s.doc.id);

@@ -335,6 +335,7 @@ estoria/
    │  ├─ readOnlyMode.ts      # the Read only switch and the viewer's refresh: flush or
    │  │                       #   refuse on, pull on off, pull-only refresh. Apart from
    │  │                       #   any screen, so a fake Drive can test it
+   │  ├─ tempArrange.ts       # Read only: window-only auto-arrange (view state, copy constant)
    │  ├─ useReadOnly.ts       # React hook for the Read only flag (re-renders when it flips)
    │  ├─ drive.ts             # Drive REST v3 over fetch: backoff, resumable over 4 MB
    │  ├─ driveAuth.ts         # the broker client: in-memory token, quiet refresh
@@ -1383,6 +1384,22 @@ chapter open in a second browser while writing in the first.
   file lacks (it must match the last saved version or a copy this browser has
   viewed): it says so and keeps them. A window turned on or off by another tab
   says so in the footer.
+- **Auto-arrange is window only.** In Read only the Auto-arrange button (and its
+  More item) arranges the cards on this window and nothing else, on the board
+  (chapters) and the series map (books). It runs the same pure arrange as normal
+  mode (`autoArrange`, `bookAutoArrange`) but keeps the result as view state
+  outside the project (`tempLayout` in the store: a click counter, the column
+  count and the project/book it belongs to; not in `partialize`). The layout is
+  derived: card positions are read through `selectLayoutChapters` /
+  `selectLayoutBooks`, which re-run the arrange on the current project, so a
+  refresh that brings a new chapter gives it a place too. Repeat clicks cycle the
+  jitter with the local counter. A note ("Arranged in this window only...", copy
+  in `TEMP_ARRANGE_COPY`, `lib/tempArrange.ts`) offers "Show saved layout", which
+  clears it; the note can be dismissed (the layout stays, and the More menu keeps
+  a "Show saved layout" item while it applies; a new Auto-arrange shows the note
+  again). It also clears on leaving Read only, on a project or book switch and
+  on reload. The project, `arrangeN` and Drive are never touched, and dragging
+  stays blocked. Normal mode is unchanged.
 - **Tests.** `lib/readOnly.test.ts`, `lib/readOnlyStorage.test.ts` (fake Drive; no write calls across load, focus,
   Refresh equal/ahead, an edit; the guard and its pull exemption; on/off flows).
 

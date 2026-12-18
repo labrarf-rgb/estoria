@@ -12,6 +12,8 @@ import { canCollapse, countParts, formLabel, isPiece } from "@/lib/piece";
 import { takesStoryTemplates } from "@/lib/shortStoryTemplates";
 import { canMakeAnthology, isAnthology } from "@/lib/anthology";
 import { FULL, fitToolbar, sameFit, type Fit, type FoldKey } from "@/lib/toolbarFit";
+import { useReadOnly } from "@/lib/useReadOnly";
+import { TEMP_ARRANGE_COPY, tempLayoutShown } from "@/lib/tempArrange";
 import { LookSettings } from "@/components/LookSettings";
 import { Slot, useCountUnit, useSettled } from "@/components/ui/CountSwap";
 import { bookPages, pagesLabel } from "@/lib/pages";
@@ -42,6 +44,13 @@ export function Toolbar() {
   const addBook = useStore((s) => s.addBook);
   const autoArrangeBoard = useStore((s) => s.autoArrangeBoard);
   const autoArrangeSeries = useStore((s) => s.autoArrangeSeries);
+  const tempArrangeBoard = useStore((s) => s.tempArrangeBoard);
+  const tempArrangeSeries = useStore((s) => s.tempArrangeSeries);
+  const readOnly = useReadOnly();
+  const clearTempLayout = useStore((s) => s.clearTempLayout);
+  const tempShown = useStore((s) =>
+    tempLayoutShown(s.tempLayout, s.doc.id, s.doc.activeBookId, s.doc.seriesMode && s.level === "series", s.view)
+  );
   const setProjectTitle = useStore((s) => s.setProjectTitle);
   const updateBook = useStore((s) => s.updateBook);
   const setActiveDraft = useStore((s) => s.setActiveDraft);
@@ -369,7 +378,13 @@ export function Toolbar() {
       : onBookBoard
         ? { label: "New chapter", run: addChapter }
         : null;
-  const arrange = onSeriesMap ? autoArrangeSeries : onBookBoard ? autoArrangeBoard : null;
+  // Read only arranges this window only (lib/tempArrange.ts); normal mode writes the project.
+  const arrange = onSeriesMap
+    ? readOnly ? tempArrangeSeries : autoArrangeSeries
+    : onBookBoard
+      ? readOnly ? tempArrangeBoard : autoArrangeBoard
+      : null;
+  const arrangeTip = readOnly ? TEMP_ARRANGE_COPY.tooltip : "Auto-arrange";
 
   const addBtn = (icon: boolean) =>
     add &&
@@ -385,11 +400,11 @@ export function Toolbar() {
   const arrangeBtn = (icon: boolean) =>
     arrange &&
     (icon ? (
-      <button onClick={arrange} className={actionIcon} title="Auto-arrange" aria-label="Auto-arrange">
+      <button onClick={arrange} className={actionIcon} title={arrangeTip} aria-label="Auto-arrange">
         <Icon name="grid" />
       </button>
     ) : (
-      <button onClick={arrange} className={action}>
+      <button onClick={arrange} className={action} title={readOnly ? arrangeTip : undefined}>
         Auto-arrange
       </button>
     ));
@@ -719,6 +734,9 @@ export function Toolbar() {
     const acts = [
       folds("add") && add && <MoreItem key="add" label={`+ ${add.label}`} onClick={pick(add.run, !anth)} />,
       folds("arrange") && arrange && <MoreItem key="arr" label="Auto-arrange" onClick={pick(arrange)} />,
+      readOnly && tempShown && (
+        <MoreItem key="saved" label={TEMP_ARRANGE_COPY.action} onClick={pick(clearTempLayout)} />
+      ),
     ].filter(Boolean);
     const views = [
       ...(folds("viewseg") && anth
