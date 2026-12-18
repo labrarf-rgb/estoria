@@ -7155,3 +7155,5 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
 - **Code:** `src/lib/tempArrange.ts`, `src/components/TempArrangeNote.tsx`,
   with store, Board, SeriesMap, Toolbar and App wiring. SPECS.md updated.
 - **Verified:** `npm test` 608, typecheck and build clean.
+- **Spec follow-up:** SPECS.md lists `TempArrangeNote.tsx`. Auto-arrange rows
+  note the window-only behavior in Read only.
