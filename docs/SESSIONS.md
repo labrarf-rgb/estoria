@@ -7142,3 +7142,16 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
   and sync list UI follow it. SPECS.md updated.
 - **Verified:** `npm test` 596, typecheck and build clean. Not tested: two
   real browsers against live Drive.
+
+### 2026-12-17 — Auto-arrange in Read only, this window only (a5127a3)
+
+- **What:** in Read only, Auto-arrange no longer refuses. It rearranges the
+  chapter cards in this window only, so you can tidy the view of a story the
+  other browser owns. Nothing is saved.
+- **Safety:** never touches the doc or Drive. A dismissible note says
+  "Arranged in this window only. Your saved layout is unchanged." with
+  **Show saved layout** and a dismiss ×. The More menu gains a matching
+  **Show saved layout** item.
+- **Code:** `src/lib/tempArrange.ts`, `src/components/TempArrangeNote.tsx`,
+  with store, Board, SeriesMap, Toolbar and App wiring. SPECS.md updated.
+- **Verified:** `npm test` 608, typecheck and build clean.
