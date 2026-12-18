@@ -7167,3 +7167,13 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
 - **Code:** `src/components/ReadOnlySetting.tsx`, `src/lib/readOnlyUi.ts`,
   `readOnlyPort.ts`, with Footer and Toolbar wiring. SPECS.md updated.
 - **Verified:** `npm test` 612, typecheck and build clean.
+
+### 2026-12-17 — Read only notice clears after 5 seconds
+
+- **What:** the notice under the Read only switch now lasts 5 s (was 30 s).
+  It clears on a timer and tells subscribers, so it disappears while Settings
+  is open. Before, expiry was only checked at render, so an open menu never
+  dropped it (bug). The switch's hover tooltip is removed.
+- **Code:** `src/lib/readOnlyUi.ts`, `readOnlyUi.test.ts` (fake-timer test),
+  `src/components/ReadOnlySetting.tsx`. SPECS.md says "shown for 5 s".
+- **Verified:** `npm test` 613, typecheck and build clean.
