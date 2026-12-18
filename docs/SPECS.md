@@ -336,6 +336,8 @@ estoria/
    │  │                       #   refuse on, pull on off, pull-only refresh. Apart from
    │  │                       #   any screen, so a fake Drive can test it
    │  ├─ tempArrange.ts       # Read only: window-only auto-arrange (view state, copy constant)
+   │  ├─ readOnlyUi.ts        # Read only switch notice + "open Settings at the switch" request (footer label)
+   │  ├─ readOnlyPort.ts      # the store as the Read only logic sees it (DocPort)
    │  ├─ useReadOnly.ts       # React hook for the Read only flag (re-renders when it flips)
    │  ├─ drive.ts             # Drive REST v3 over fetch: backoff, resumable over 4 MB
    │  ├─ driveAuth.ts         # the broker client: in-memory token, quiet refresh
@@ -379,6 +381,7 @@ estoria/
       │                       #   and out, and backups; Pace; Author details. Settings is the
       │                       #   app: zoom, theme and background, Google Drive; then Install
       │                       #   (dot on the button until installed), Contact, About
+      ├─ ReadOnlySetting.tsx  # Settings, under Background: the Read only switch, with its refusal/confirm messages beneath
       ├─ LookSettings.tsx     # Settings' Theme segment (Light / Dark / Auto) and Background dropdown
       ├─ backgrounds/         # background scenes, ported from TTePub and warmed (paper.ts: Plain's texture): engine (loop,
       │                       #   30 fps, dpr cap, pause when hidden, still frame under reduced
@@ -395,7 +398,7 @@ estoria/
       ├─ ProsePane.tsx        # prose rendering, shared by the timeline and the editor's View
       ├─ PieceView.tsx        # a single piece: the chapter modal in page mode, no board
       ├─ AnthologyView.tsx    # an anthology: board of piece cards in sections, or a piece as a page
-      ├─ Footer.tsx           # autosave status, Sync button, Read only switch, folder icon,
+      ├─ Footer.tsx           # autosave status, Sync button, Read only label (on only; opens Settings), folder icon,
       │                       #   Drive status line
       │                       #   and the bottom-right corner: the view's hint, taking turns
       │                       #   with the Pace readout (today's words, finish date)
@@ -1333,7 +1336,11 @@ extensions that go beyond the original to-do.** The web behavior is now:
 
 ### Read only (a per-browser viewer, added 2026-12-17)
 
-A footer switch, "Read only", after Sync and the folder button. It makes one
+A switch, "Read only mode", in Settings directly under the Background dropdown
+(toolbar Settings menu, or More > Settings when the toolbar is narrow). The one
+line of hint under it says "This browser only. Never saves."
+(copy in `READ_ONLY_COPY`, `ReadOnlySetting.tsx`). The footer carries no switch
+(it was cluttered and easy to hit by accident). It makes one
 browser a viewer: it picks up what the other window saves, and it can never
 change the project or write to the sync target. Built for keeping a reference
 chapter open in a second browser while writing in the first.
@@ -1342,7 +1349,14 @@ chapter open in a second browser while writing in the first.
   in this browser. Never in `doc`, the persisted store, or anything that reaches
   Drive or Android; the file format is untouched. Two windows of the *same*
   browser share it (so they can't be one viewer and one writer; use two browsers).
-- **What it looks like.** A "Read only" pill at the start of the footer, a tab
+- **The switch.** `components/ReadOnlySetting.tsx` runs the same flows as ever
+  (`enterReadOnly` flush-or-refuse, `leaveReadOnly` pull-first, the offline
+  "turn off anyway" confirm). Every refusal or result is printed right under the
+  switch (state in `lib/readOnlyUi.ts`, so it survives the menu closing behind
+  the confirm; shown for 30 s). Shown only where Sync is (folder access or
+  Drive), as the footer switch was.
+- **What it looks like.** A "Read only" label at the start of the footer, shown
+  only while it is on; clicking it opens Settings at the switch (focused). A tab
   title prefixed "Read only · ", text fields refuse typing (`beforeinput` blocked
   page-wide; opt out a field with `data-ro-ok`), caret and grab cursors turned off.
 - **Edit guard (store).** `useStore` wraps `set`: while on, any update that

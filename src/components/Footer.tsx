@@ -37,7 +37,9 @@ import type { StoryDoc } from "@/types";
 import { storageWarning, useStorageUse } from "@/lib/storageDurability";
 import { isReadOnly, onExternalReadOnly, revertSharedFlag } from "@/lib/readOnly";
 import { useReadOnly } from "@/lib/useReadOnly";
-import { enterReadOnly, leaveReadOnly, leaveReadOnlyOffline, refreshReadOnly, type DocPort } from "@/lib/readOnlyMode";
+import { enterReadOnly, leaveReadOnly, refreshReadOnly } from "@/lib/readOnlyMode";
+import { docPort } from "@/lib/readOnlyPort";
+import { requestReadOnlyFocus, setSyncBusy } from "@/lib/readOnlyUi";
 
 // Chrome refuses system-adjacent folders (home root, Library, drive roots)
 // with a "contains system files" dialog; a normal subfolder always works.
@@ -143,12 +145,6 @@ function HintCorner({ hint }: { hint: string }) {
   );
 }
 
-/** The store, as the Read only logic (lib/readOnlyMode.ts) sees it. */
-const docPort: DocPort = {
-  getDoc: () => useStore.getState().doc,
-  applyRemote: (doc) => useStore.getState().applyRemoteDoc(doc),
-};
-
 /** Bottom bar: autosave/mirror status + cross-app Sync + canvas hint + attribution. */
 export function Footer() {
   const view = useStore((s) => s.view);
@@ -156,7 +152,6 @@ export function Footer() {
   const mergePace = useStore((s) => s.mergePace);
   // Read only: this window views the project; it never edits or writes to the file.
   const readOnly = useReadOnly();
-  const [switching, setSwitching] = useState(false);
   // Real persistence status from the storage layer — not a guess from state
   // changes, so a failed write (e.g. storage quota full) is actually visible.
   const [status, setStatus] = useState<SaveStatus>(getSaveStatus());
@@ -194,6 +189,11 @@ export function Footer() {
   }, [driveMode]);
   const [dirName, setDirName] = useState<string | null>(null);
   const [syncState, setSyncState] = useState<"idle" | "busy" | "done">("idle");
+  // The Read only switch (in Settings) waits out a Sync in flight.
+  useEffect(() => {
+    setSyncBusy(syncState === "busy");
+    return () => setSyncBusy(false);
+  }, [syncState]);
   const [msg, setMsg] = useState<{ text: string; error?: boolean } | null>(null);
   const [conflict, setConflict] = useState<
     (SyncConflict & { remote: StoryDoc; local: StoryDoc; rev?: string }) | null
@@ -280,39 +280,6 @@ export function Footer() {
     } catch (e) {
       setSyncState("idle");
       setMsg({ text: e instanceof Error ? e.message : "Couldn't refresh. Nothing was changed.", error: true });
-    }
-  };
-
-  const toggleReadOnly = async () => {
-    if (switching || syncState === "busy") return;
-    setSwitching(true);
-    setMsg(null);
-    try {
-      const r = readOnly ? await leaveReadOnly(docPort) : await enterReadOnly(docPort);
-      if (!r.ok && r.canLeaveOffline) {
-        // Nothing here differs from the last saved version: the person decides.
-        askConfirm({
-          message: "Turn off Read only without checking for newer edits?",
-          detail: `${r.message} Nothing here has changed since it was last saved, and Estoria still won't overwrite newer work in the file.`,
-          confirmLabel: "Turn off anyway",
-          onConfirm: () =>
-            void leaveReadOnlyOffline(docPort).then((o) =>
-              setMsg(o.ok ? { text: "Read only is off. This window may be out of date until you press Sync." } : { text: o.message, error: true })
-            ),
-        });
-        return;
-      }
-      setMsg(
-        r.ok
-          ? r.note
-            ? { text: r.note, error: true }
-            : { text: readOnly ? "Read only is off. This window is up to date and can edit again." : "Read only is on. This window won't change the project or the file." }
-          : { text: r.message, error: true }
-      );
-    } catch (e) {
-      setMsg({ text: e instanceof Error ? e.message : "Couldn't change Read only. Nothing was changed.", error: true });
-    } finally {
-      setSwitching(false);
     }
   };
 
@@ -645,13 +612,15 @@ export function Footer() {
   return (
     <div className="scene-bar scene-hide-under-modal flex items-center gap-3 border-t border-rule bg-panel px-4 py-[6px] text-[11px] font-medium text-faint">
       {readOnly && (
-        <span
-          className="shrink-0 rounded-md border px-[7px] py-[1px] text-[10px] font-semibold uppercase tracking-wide"
+        // The switch lives in Settings ("This browser"); this label opens it there.
+        <button
+          onClick={requestReadOnlyFocus}
+          className="shrink-0 rounded-md border px-[7px] py-[1px] text-[10px] font-semibold uppercase tracking-wide hover:border-faint"
           style={{ borderColor: "var(--soft)", color: "var(--soft)", background: "var(--card)" }}
-          title="This window only views the project. It never changes it or writes to the file."
+          title="This window only views the project. It never changes it or writes to the file. Click to open the Read only setting"
         >
           Read only
-        </span>
+        </button>
       )}
       <span
         className="flex min-w-0 shrink items-center gap-[6px]"
@@ -747,30 +716,6 @@ export function Footer() {
                 strokeWidth="1.4"
               />
             </svg>
-          </button>
-          <button
-            role="switch"
-            aria-checked={readOnly}
-            onClick={() => void toggleReadOnly()}
-            disabled={switching}
-            title={
-              readOnly
-                ? "Turn off Read only: this window catches up with the file, then can edit again"
-                : "Turn on Read only: this window only views the project and never changes it or the file"
-            }
-            className="flex items-center gap-[6px] rounded-md border border-rule bg-card px-[7px] py-[3px] text-[11px] font-semibold text-soft transition-colors hover:border-faint hover:text-ink disabled:opacity-60"
-          >
-            <span
-              className="relative inline-block h-[10px] w-[18px] rounded-full transition-colors"
-              style={{ background: readOnly ? "var(--soft)" : "var(--rule)" }}
-              aria-hidden
-            >
-              <span
-                className="absolute top-[1px] h-[8px] w-[8px] rounded-full bg-card transition-all"
-                style={{ left: readOnly ? 9 : 1 }}
-              />
-            </span>
-            Read only
           </button>
           {msg && (
             <span

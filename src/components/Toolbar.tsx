@@ -15,6 +15,8 @@ import { FULL, fitToolbar, sameFit, type Fit, type FoldKey } from "@/lib/toolbar
 import { useReadOnly } from "@/lib/useReadOnly";
 import { TEMP_ARRANGE_COPY, tempLayoutShown } from "@/lib/tempArrange";
 import { LookSettings } from "@/components/LookSettings";
+import { ReadOnlySetting } from "@/components/ReadOnlySetting";
+import { registerSettingsOpener } from "@/lib/readOnlyUi";
 import { Slot, useCountUnit, useSettled } from "@/components/ui/CountSwap";
 import { bookPages, pagesLabel } from "@/lib/pages";
 
@@ -166,6 +168,21 @@ export function Toolbar() {
     if (fit.folded.has("file")) useStore.getState().closeNewMenu();
     if (fit.folded.has("settings")) setSettingsMenu(false);
   }, [fit]);
+
+  // The footer's "Read only" label opens Settings at the switch: this menu when
+  // Settings is on the bar, More > Settings when it has folded away.
+  const foldedSettings = fit.folded.has("settings");
+  useEffect(() => {
+    registerSettingsOpener(() => {
+      if (foldedSettings) {
+        setMoreLevel("settings");
+        setMoreOpen(true);
+      } else {
+        setSettingsMenu(true);
+      }
+    });
+    return () => registerSettingsOpener(null);
+  }, [foldedSettings]);
 
   const words = doc.chapters.reduce((a, c) => a + c.words, 0);
   const activeBook = doc.books.find((b) => b.id === doc.activeBookId);
@@ -663,6 +680,8 @@ export function Toolbar() {
       )}
       {/* Theme (Light / Dark / Auto) and Background (the scene). */}
       <LookSettings />
+      {/* Read only sits right under Background; this browser only, so only where Sync exists. */}
+      {(isBackupPickerSupported() || driveAvailableHere()) && <ReadOnlySetting />}
       {/* The one per-project row in a menu of device prefs, so it names the
           project's format. Opens the Page setup dialog. */}
       <MenuItem
