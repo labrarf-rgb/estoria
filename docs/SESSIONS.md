@@ -7157,3 +7157,13 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
 - **Verified:** `npm test` 608, typecheck and build clean.
 - **Spec follow-up:** SPECS.md lists `TempArrangeNote.tsx`. Auto-arrange rows
   note the window-only behavior in Read only.
+
+### 2026-12-17 — Read only switch moves into Settings (386e1af)
+
+- **What:** the Read only switch left the footer. It is now a compact row
+  under Background in Settings: "Read only mode", "This browser only. Never
+  saves." The footer shows a "Read only" label only while it is on, and
+  clicking it opens Settings at the switch. The switch is disabled during Sync.
+- **Code:** `src/components/ReadOnlySetting.tsx`, `src/lib/readOnlyUi.ts`,
+  `readOnlyPort.ts`, with Footer and Toolbar wiring. SPECS.md updated.
+- **Verified:** `npm test` 612, typecheck and build clean.
