@@ -379,7 +379,8 @@ estoria/
       ├─ Toolbar.tsx          # identity/rename, File + Settings menus, view + version controls.
       │                       #   File is the work: projects and their shape; files in
       │                       #   and out, and backups; Pace; Author details. Settings is the
-      │                       #   app: zoom, theme and background, Google Drive; then Install
+      │                       #   app: zoom, theme and background (Read only switch under
+      │                       #   Background), Google Drive; then Install
       │                       #   (dot on the button until installed), Contact, About
       ├─ ReadOnlySetting.tsx  # Settings, under Background: the Read only switch, with its refusal/confirm messages beneath
       ├─ LookSettings.tsx     # Settings' Theme segment (Light / Dark / Auto) and Background dropdown
