@@ -7177,3 +7177,22 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
 - **Code:** `src/lib/readOnlyUi.ts`, `readOnlyUi.test.ts` (fake-timer test),
   `src/components/ReadOnlySetting.tsx`. SPECS.md says "shown for 5 s".
 - **Verified:** `npm test` 613, typecheck and build clean.
+
+### 2026-12-22 — Prologue, Interlude, Coda and Epilogue (6d8da2e)
+
+- **What:** a chapter can be marked with one of the four (optional
+  `Chapter.role`, no schema bump). It shows its name instead of a number.
+  Changing the label moves it where it belongs, after asking; dragged Chapters
+  and Interludes stay between the Prologues and the closing sections. Template
+  Replace keeps the four and now asks first in any book.
+- **Also fixed:** Compare & merge could move a Prologue to the end or show
+  "Chapter 0"; the markdown map could reorder chapters whose act recurs; the
+  board did not always zoom to fit after a template; the dark theme's confirm
+  button was unreadable.
+- **Code:** `src/lib/chapterRoles.ts`, `filledTitles.ts`, `ChapterBadge`,
+  `RoleBadge`, with store, board, timeline, export and merge wiring. SPECS.md
+  updated.
+- **Verified:** `npm test` 685, typecheck and build clean. Ray tested on
+  localhost. Not tried: real Drive or folder sync with these chapters.
+- **Phone:** the Android app keeps `role` but shows these as ordinary chapters,
+  adds new chapters after an Epilogue, and its template Replace removes them.
