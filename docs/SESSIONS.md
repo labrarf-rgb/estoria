@@ -7196,3 +7196,13 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
   localhost. Not tried: real Drive or folder sync with these chapters.
 - **Phone:** the Android app keeps `role` but shows these as ordinary chapters,
   adds new chapters after an Epilogue, and its template Replace removes them.
+
+### 2026-12-22 — Section menus show only the options (65bab02)
+
+- **What:** the menu beside New chapter and the chapter's badge menu list only
+  the choices, with no description lines, and are narrower. The confirmations,
+  drop messages and placement rules are unchanged.
+- **Code:** `Toolbar.tsx`, `RoleBadge.tsx`, `chapterRoles.ts` (unused hint
+  text removed). SPECS.md updated.
+- **Verified:** `npm test` 685, typecheck and build clean; both menus checked in
+  light and dark.
