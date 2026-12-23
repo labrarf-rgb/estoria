@@ -259,12 +259,21 @@ export interface Vec2 {
   y: number;
 }
 
+/** A chapter that shows its name instead of a number (`lib/chapterRoles.ts`). */
+export type ChapterRole = "prologue" | "interlude" | "coda" | "epilogue";
+
 export interface Chapter {
   id: string;
   num: number;
   act: number;
   status: ChapterStatus;
   title: string;
+  /**
+   * Absent means an ordinary, numbered chapter. A value this build doesn't know
+   * is kept and shown as a chapter. No `SCHEMA_VERSION` bump: the Android app
+   * carries it through as an unknown key.
+   */
+  role?: ChapterRole;
   summary?: string;
   /** Chapter-level notes (separate from pinned references). */
   notes?: string;

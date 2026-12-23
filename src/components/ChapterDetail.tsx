@@ -1,3 +1,6 @@
+import { chapterLabels } from "@/lib/chapterRoles";
+import { ChapterBadge } from "@/components/ui/ChapterBadge";
+import { RoleBadge, keepRoleTitle } from "@/components/ui/RoleBadge";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStore } from "@/store/useStore";
 import { Scrim, stop, CloseButton } from "@/components/ui/Overlay";
@@ -568,6 +571,7 @@ export function ChapterDetail({ page = false }: { page?: boolean }) {
 
   // Scene-move helpers.
   const otherChapters = doc.chapters.filter((c) => c.id !== ch.id);
+  const labels = chapterLabels(doc, doc.chapters);
   const toggleSelected = (i: number) =>
     setSelected((prev) => {
       const next = new Set(prev);
@@ -669,9 +673,7 @@ export function ChapterDetail({ page = false }: { page?: boolean }) {
           }`}
         >
           {!page && (
-            <span className="mt-[6px] rounded-[7px] bg-ink px-[9px] py-[4px] font-mono text-[13px] font-semibold text-bg">
-              {String(ch.num).padStart(2, "0")}
-            </span>
+            <RoleBadge ch={ch} />
           )}
           <div className="min-w-0 flex-1">
             {/* A piece's title is the project's: one name, not a project name
@@ -681,6 +683,7 @@ export function ChapterDetail({ page = false }: { page?: boolean }) {
               onChange={(e) =>
                 titleIsProject ? setProjectTitle(e.target.value) : editChapterText(ch.id, { title: e.target.value })
               }
+              onBlur={() => keepRoleTitle(ch.id)}
               placeholder={page ? "Title" : "Chapter title"}
               className={`w-full bg-transparent font-serif font-semibold leading-tight text-ink outline-none placeholder:text-faint ${
                 page ? "text-[28px]" : "text-[24px]"
@@ -1178,9 +1181,7 @@ export function ChapterDetail({ page = false }: { page?: boolean }) {
                 className="flex items-center gap-[7px] rounded-full border border-ink bg-panel px-[10px] py-[5px] text-[12px] font-medium text-ink hover:border-faint"
               >
                 {!page && (
-                  <span className="rounded bg-ink px-[6px] py-[1px] font-mono text-[10px] font-semibold text-bg">
-                    {String(ch.num).padStart(2, "0")}
-                  </span>
+                  <ChapterBadge label={labels.get(ch.id)!} size="chip" />
                 )}
                 This {unit}
                 <span className="font-mono text-[10px] text-faint">reorder</span>
@@ -1194,9 +1195,7 @@ export function ChapterDetail({ page = false }: { page?: boolean }) {
                   onClick={() => pickDest({ id: c.id, num: c.num, title })}
                   className="flex items-center gap-[7px] rounded-full border border-rule bg-panel px-[10px] py-[5px] text-[12px] font-medium text-ink hover:border-faint"
                 >
-                  <span className="rounded bg-ink px-[6px] py-[1px] font-mono text-[10px] font-semibold text-bg">
-                    {String(c.num).padStart(2, "0")}
-                  </span>
+                  <ChapterBadge label={labels.get(c.id)!} size="chip" />
                   {title || "Untitled chapter"}
                   <span className="font-mono text-[10px] text-faint">
                     {c.scenes.length} {c.scenes.length === 1 ? "scene" : "scenes"}
@@ -1472,9 +1471,7 @@ export function ChapterDetail({ page = false }: { page?: boolean }) {
           <div className="mt-[4px] flex items-center gap-[7px] text-[13px] text-soft">
             {movingWithin ? "within" : "to"}
             {!page && (
-              <span className="rounded bg-ink px-[6px] py-[1px] font-mono text-[11px] font-semibold text-bg">
-                {String(moveDest.num).padStart(2, "0")}
-              </span>
+              <ChapterBadge label={labels.get(moveDest.id)!} size="chip" />
             )}
             {page ? `this ${unit}` : moveDest.title || "Untitled chapter"}
           </div>

@@ -11,7 +11,7 @@ const STORY_CARDS = SHORT_STORY_TEMPLATES.map((t) => ({ ...t, groups: [t.group] 
 export function TemplatesModal() {
   const show = useStore((s) => s.showTemplates);
   const setPanel = useStore((s) => s.setPanel);
-  const applyTemplate = useStore((s) => s.applyTemplate);
+  const chooseTemplate = useStore((s) => s.chooseTemplate);
   const chooseStoryTemplate = useStore((s) => s.chooseStoryTemplate);
   // The same window for a book and a short story; the list, the filters and the
   // buttons differ. No other single piece is offered templates.
@@ -103,13 +103,13 @@ export function TemplatesModal() {
                 ) : (
                   <>
                     <button
-                      onClick={() => applyTemplate(t.id, "replace")}
+                      onClick={() => chooseTemplate(t.id, "replace")}
                       className="rounded-lg border border-rule bg-panel px-3 py-[7px] text-[12px] font-medium text-ink hover:border-faint"
                     >
                       Replace
                     </button>
                     <button
-                      onClick={() => applyTemplate(t.id, "insert")}
+                      onClick={() => chooseTemplate(t.id, "insert")}
                       className="rounded-lg bg-ink px-[14px] py-[7px] text-[12px] font-semibold text-bg"
                     >
                       Insert

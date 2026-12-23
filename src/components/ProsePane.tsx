@@ -1,3 +1,4 @@
+import { labelOf } from "@/lib/chapterRoles";
 import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useStore } from "@/store/useStore";
 import { inlineTokens, type InlineToken } from "@/lib/inline";
@@ -63,6 +64,10 @@ export function ProseChapter({
    * can be both a way in and something you can still select and copy out of.
    */
   const press = useRef<{ x: number; y: number } | null>(null);
+  const openTitle = useStore((s) => {
+    const l = labelOf(s.doc, s.doc.chapters, ch);
+    return `Open ${l.role ? `the ${l.long}` : `chapter ${l.n}`} and write`;
+  });
 
   // Every hook above this line, because the line itself is conditional: an
   // empty chapter returns early, and a hook below the return would be skipped
@@ -96,7 +101,7 @@ export function ProseChapter({
       data-print-chapter
       className={`mx-auto ${onOpen ? "cursor-pointer" : ""}`}
       style={{ width, maxWidth }}
-      title={onOpen ? `Open chapter ${ch.num} and write` : undefined}
+      title={onOpen ? openTitle : undefined}
       onMouseDown={onOpen ? (e) => (press.current = { x: e.clientX, y: e.clientY }) : undefined}
       onMouseUp={
         onOpen

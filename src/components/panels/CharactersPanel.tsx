@@ -1,3 +1,4 @@
+import { chapterLabels } from "@/lib/chapterRoles";
 import { useStore } from "@/store/useStore";
 import { Drawer, MetaChip } from "@/components/ui/Overlay";
 import { ArchiveShelf } from "@/components/ui/ArchiveShelf";
@@ -334,13 +335,16 @@ export function CharacterWindow({
   p: Character;
   isDraft?: boolean;
   set: (patch: Partial<Character>) => void;
-  appearsIn: { id: string; num: number; title: string }[];
+  appearsIn: { id: string; title: string }[];
   onJump: (chapterId: string) => void;
   onClose: () => void;
   /** Close the window and show this character on the relationship chart (drawer only). */
   onSeeChart?: () => void;
   footer: React.ReactNode;
 }) {
+  // Numbered from the whole board: `appearsIn` is only the chapters this is in.
+  const labelDoc = useStore((s) => s.doc);
+  const labels = chapterLabels(labelDoc, labelDoc.chapters);
   return (
     <DetailWindow
       onClose={onClose}
@@ -422,7 +426,7 @@ export function CharacterWindow({
                   title={`Open ${c.title || "this chapter"}`}
                   className="flex items-center gap-[5px] rounded-md border border-rule px-[8px] py-[2px] font-mono text-[11px] font-medium text-soft hover:border-faint hover:text-ink"
                 >
-                  Ch {c.num}
+                  {labels.get(c.id)?.short}
                   <span className="text-[10px] text-faint">↗</span>
                 </button>
               ))}

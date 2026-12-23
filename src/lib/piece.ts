@@ -1,3 +1,4 @@
+import { chapterLabels } from "@/lib/chapterRoles";
 import {
   type Chapter,
   type ChapterStatus,
@@ -270,7 +271,9 @@ export const canCollapse = (doc: StoryDoc): boolean => !doc.form && !doc.seriesM
 export function collapseVersion(v: VersionData, title: string, join: ChapterJoin): VersionData {
   const chs = [...v.chapters].sort((a, b) => a.num - b.num);
   if (chs.length === 0) return v;
-  const name = (c: Chapter) => c.title.trim() || `Chapter ${c.num}`;
+  // These are a book's chapters, so a role names itself and takes no number.
+  const labels = chapterLabels({}, chs);
+  const name = (c: Chapter) => c.title.trim() || labels.get(c.id)!.long;
   const single = chs.length === 1;
 
   const prose = chs

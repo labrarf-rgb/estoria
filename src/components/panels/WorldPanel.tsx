@@ -1,3 +1,4 @@
+import { chapterLabels } from "@/lib/chapterRoles";
 import { useState } from "react";
 import { useStore } from "@/store/useStore";
 import { Drawer, MetaChip } from "@/components/ui/Overlay";
@@ -233,11 +234,14 @@ export function WorldWindow({
   w: WorldEntry;
   isDraft?: boolean;
   set: (patch: Partial<WorldEntry>) => void;
-  appearsIn: { id: string; num: number; title: string }[];
+  appearsIn: { id: string; title: string }[];
   onJump: (chapterId: string) => void;
   onClose: () => void;
   footer: React.ReactNode;
 }) {
+  // Numbered from the whole board: `appearsIn` is only the chapters this is in.
+  const labelDoc = useStore((s) => s.doc);
+  const labels = chapterLabels(labelDoc, labelDoc.chapters);
   const assets = useStore((s) => s.doc.assets);
   const addWorldRef = useStore((s) => s.addWorldRef);
   const deleteWorldRef = useStore((s) => s.deleteWorldRef);
@@ -325,7 +329,7 @@ export function WorldWindow({
                   title={`Open ${c.title || "this chapter"}`}
                   className="flex items-center gap-[5px] rounded-md border border-rule px-[8px] py-[2px] font-mono text-[11px] font-medium text-soft hover:border-faint hover:text-ink"
                 >
-                  Ch {c.num}
+                  {labels.get(c.id)?.short}
                   <span className="text-[10px] text-faint">↗</span>
                 </button>
               ))}

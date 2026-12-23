@@ -464,6 +464,32 @@ export function mergeDocs(
     }
   }
 
+  // A book: a chapter only the file has goes after the one it follows there
+  // (a Prologue goes first), and a board that took any chapter is renumbered.
+  if (!isAnthology(mine)) {
+    for (const [bookId, list] of boards.chapters) {
+      const own = mineBoards.chapters.get(bookId) ?? [];
+      const theirsList = theirsBoards.chapters.get(bookId) ?? [];
+      if (!own.length || (list.length === own.length && list.every((c, i) => c === own[i]))) continue;
+      const had = new Set(own.map((c) => c.id));
+      const out = list.filter((c) => had.has(c.id));
+      theirsList.forEach((t, i) => {
+        const c = had.has(t.id) ? undefined : list.find((x) => x.id === t.id);
+        if (!c) return;
+        let at = 0;
+        for (let k = i - 1; k >= 0; k--) {
+          const j = out.findIndex((x) => x.id === theirsList[k].id);
+          if (j !== -1) { at = j + 1; break; }
+        }
+        out.splice(at, 0, c);
+      });
+      // Every chapter both copies have now carries the file's place: use the file's order.
+      const place = new Map(theirsList.map((c) => [c.id, c.num]));
+      const fileOrder = out.every((c) => !place.has(c.id) || place.get(c.id) === c.num);
+      boards.chapters.set(bookId, renumber(fileOrder ? followOrder(out, theirsList) : out));
+    }
+  }
+
   if (takeOrder.characters) characters = followOrder(characters, theirs.characters);
   if (takeOrder.world) world = followOrder(world, theirs.world);
   if (takeOrder.assets) assets = followOrder(assets, theirs.assets);

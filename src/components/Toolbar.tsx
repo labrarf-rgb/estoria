@@ -1,3 +1,4 @@
+import { ADD_HINTS, CHAPTER_ROLES, ROLE_NAMES, numberedCount, usesRoles } from "@/lib/chapterRoles";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useStore } from "@/store/useStore";
 import { countWords, shortCount } from "@/lib/manuscript";
@@ -74,6 +75,7 @@ export function Toolbar() {
   const closeChapter = useStore((s) => s.closeChapter);
 
   const [versionMenu, setVersionMenu] = useState(false);
+  const [roleMenu, setRoleMenu] = useState(false);
   // "+ Add version" expands into the prose question rather than acting at once.
   const [forkChoice, setForkChoice] = useState(false);
   const [settingsMenu, setSettingsMenu] = useState(false);
@@ -87,6 +89,7 @@ export function Toolbar() {
   const settingsBtnRef = useRef<HTMLButtonElement>(null);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
+  const roleBtnRef = useRef<HTMLButtonElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
   // Install is offered until Estoria is installed; until then the Settings
   // button carries a dot so the offer isn't buried in a menu. A hook, not a
@@ -167,6 +170,7 @@ export function Toolbar() {
     closeMore();
     if (fit.folded.has("file")) useStore.getState().closeNewMenu();
     if (fit.folded.has("settings")) setSettingsMenu(false);
+    if (fit.folded.has("add")) setRoleMenu(false);
   }, [fit]);
 
   // The footer's "Read only" label opens Settings at the switch: this menu when
@@ -271,7 +275,7 @@ export function Toolbar() {
   ) : (
     <>
       {formLabel(doc) ? `${formLabel(doc)} · ` : ""}
-      {wordStat} · {doc.chapters.length} chapters
+      {wordStat} · {numberedCount(doc, doc.chapters)} chapters
     </>
   );
 
@@ -393,7 +397,7 @@ export function Toolbar() {
     : onSeriesMap
       ? { label: "New book", run: addBook }
       : onBookBoard
-        ? { label: "New chapter", run: addChapter }
+        ? { label: "New chapter", run: () => addChapter() }
         : null;
   // Read only arranges this window only (lib/tempArrange.ts); normal mode writes the project.
   const arrange = onSeriesMap
@@ -403,16 +407,59 @@ export function Toolbar() {
       : null;
   const arrangeTip = readOnly ? TEMP_ARRANGE_COPY.tooltip : "Auto-arrange";
 
-  const addBtn = (icon: boolean) =>
+  // A book's New chapter has an arrow beside it for the four unnumbered kinds.
+  const hasRoleMenu = onBookBoard && usesRoles(doc);
+  const addMain = (icon: boolean, split: boolean) =>
     add &&
     (icon ? (
-      <button onClick={add.run} className={actionIcon} title={add.label} aria-label={add.label}>
+      <button
+        onClick={add.run}
+        className={split ? `${actionIcon} rounded-r-none` : actionIcon}
+        title={add.label}
+        aria-label={add.label}
+      >
         <Icon name="plus" />
       </button>
     ) : (
-      <button onClick={add.run} className={action}>
+      <button onClick={add.run} className={split ? `${action} rounded-r-none` : action}>
         <span className="-mt-px text-[15px] font-normal leading-none">+</span> {add.label}
       </button>
+    ));
+  const addBtn = (icon: boolean, ref?: RefObject<HTMLButtonElement | null>) =>
+    add &&
+    (!hasRoleMenu ? (
+      addMain(icon, false)
+    ) : (
+      <div className="flex shrink-0 items-stretch">
+        {addMain(icon, true)}
+        <button
+          ref={ref}
+          onClick={() => setRoleMenu((v) => !v)}
+          aria-expanded={ref ? roleMenu : undefined}
+          aria-label="Add a Prologue, Interlude, Coda or Epilogue"
+          title="Add a Prologue, Interlude, Coda or Epilogue"
+          className="-ml-px flex items-center rounded-r-lg border border-rule bg-card px-[6px] text-[11px] text-soft hover:border-faint hover:text-ink"
+        >
+          ▾
+        </button>
+        {ref && (
+          <Popover anchorRef={ref} open={roleMenu} onClose={() => setRoleMenu(false)} width={240} label="Add" navigable>
+            {[null, ...CHAPTER_ROLES].map((role) => (
+              <button
+                key={role ?? "chapter"}
+                onClick={() => {
+                  addChapter(role ?? undefined);
+                  setRoleMenu(false);
+                }}
+                className="rounded-lg px-[11px] py-[7px] text-left text-[12.5px] font-medium text-ink hover:bg-chip focus-visible:bg-chip"
+              >
+                {role ? ROLE_NAMES[role] : "Chapter"}
+                <span className="block text-[11px] font-normal leading-[1.4] text-soft">{ADD_HINTS[role ?? "chapter"]}</span>
+              </button>
+            ))}
+          </Popover>
+        )}
+      </div>
     ));
   const arrangeBtn = (icon: boolean) =>
     arrange &&
@@ -752,6 +799,11 @@ export function Toolbar() {
     };
     const acts = [
       folds("add") && add && <MoreItem key="add" label={`+ ${add.label}`} onClick={pick(add.run, !anth)} />,
+      ...(folds("add") && add && hasRoleMenu
+        ? CHAPTER_ROLES.map((role) => (
+            <MoreItem key={role} label={`+ ${ROLE_NAMES[role]}`} onClick={pick(() => addChapter(role))} />
+          ))
+        : []),
       folds("arrange") && arrange && <MoreItem key="arr" label="Auto-arrange" onClick={pick(arrange)} />,
       readOnly && tempShown && (
         <MoreItem key="saved" label={TEMP_ARRANGE_COPY.action} onClick={pick(clearTempLayout)} />
@@ -943,7 +995,7 @@ export function Toolbar() {
 
         <div className="flex-1" />
 
-        {showAdd && addBtn(compact)}
+        {showAdd && addBtn(compact, roleBtnRef)}
         {showArrange && arrangeBtn(compact)}
         {(showAdd || showArrange) && actSep}
 

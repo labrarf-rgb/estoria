@@ -1,3 +1,4 @@
+import { ROLE_NAMES, labelOf, roleOf } from "@/lib/chapterRoles";
 import type {
   Asset,
   Chapter,
@@ -847,6 +848,19 @@ function chaptersByBook(doc: StoryDoc): Map<string, Chapter[]> {
   return m;
 }
 
+/** "Chapter 3" or "Prologue", numbered within whichever of the doc's books holds it. */
+function chapterLongName(doc: StoryDoc, c: Chapter): string {
+  const board = [...chaptersByBook(doc).values()].find((l) => l.includes(c)) ?? [];
+  return labelOf(doc, board, c).long;
+}
+
+/** A chapter's `role` is its Prologue / Interlude / Coda / Epilogue mark, not a character's part. */
+function describeChapterValue(key: string, v: unknown, doc: StoryDoc): string {
+  if (key !== "role") return describeValue(key, v, doc);
+  if (v === undefined || v === null) return "ordinary chapter";
+  return ROLE_NAMES[roleOf({ role: v })!] ?? String(v);
+}
+
 /** Each book's story notes, same slot rule as `chaptersByBook`. */
 function notesByBook(doc: StoryDoc): Map<string, string> {
   const m = new Map<string, string>([[doc.activeBookId, doc.storyNotes]]);
@@ -924,6 +938,7 @@ function approxSize(dataUrl: string): string {
  * key so nothing ever hides from the report.
  */
 const FIELD_LABELS: Record<string, string> = {
+  num: "position",
   x: "layout",
   y: "layout",
   rot: "layout",
@@ -1008,7 +1023,9 @@ function compareFields<T extends object>(
   mine: T,
   theirs: T,
   mineDoc: StoryDoc,
-  theirsDoc: StoryDoc
+  theirsDoc: StoryDoc,
+  /** Renders a field that means something else on this entity than on others. */
+  describe: (key: string, v: unknown, doc: StoryDoc) => string = describeValue
 ): { fields: string[]; detail: FieldDiff[] } {
   const keys = new Set([...Object.keys(mine), ...Object.keys(theirs)]);
   const fields: string[] = [];
@@ -1032,13 +1049,13 @@ function compareFields<T extends object>(
     const row = detail.get(label);
     if (row) {
       // A collapsed label (board position) keeps every part on the one row.
-      row.mine = `${row.mine} · ${describeValue(key, a, mineDoc)}`;
-      row.theirs = `${row.theirs} · ${describeValue(key, b, theirsDoc)}`;
+      row.mine = `${row.mine} · ${describe(key, a, mineDoc)}`;
+      row.theirs = `${row.theirs} · ${describe(key, b, theirsDoc)}`;
     } else {
       detail.set(label, {
         label,
-        mine: describeValue(key, a, mineDoc),
-        theirs: describeValue(key, b, theirsDoc),
+        mine: describe(key, a, mineDoc),
+        theirs: describe(key, b, theirsDoc),
       });
     }
   }
@@ -1056,6 +1073,7 @@ interface CollectionSpec<T extends { id: string }> {
   nameOf: (e: T) => string;
   /** One-line description of a record that exists on only one side. */
   summaryOf: (e: T, doc: StoryDoc) => string;
+  describe?: (key: string, v: unknown, doc: StoryDoc) => string;
   address: (id: string) => DiffAddress;
   /** Fields compared elsewhere (an anthology's `num` and `section`), left out here. */
   ignore?: readonly string[];
@@ -1092,7 +1110,7 @@ function diffCollection<T extends { id: string }>(
       });
     } else if (!sameJson(without(m, ignore), without(t, ignore))) {
       changed++;
-      const { fields, detail } = compareFields(without(m, ignore), without(t, ignore), mineDoc, theirsDoc);
+      const { fields, detail } = compareFields(without(m, ignore), without(t, ignore), mineDoc, theirsDoc, spec.describe);
       items.push({
         addr: address(id),
         key: addressKey(address(id)),
@@ -1276,9 +1294,10 @@ export function diffDocs(mine: StoryDoc, theirs: StoryDoc): DocDiff {
         mine: byId(mineChapters.get(bookId) ?? []),
         theirs: byId(theirsChapters.get(bookId) ?? []),
         nameOf: (c) => c.title,
-        summaryOf: (c) =>
-          `Chapter ${c.num}, act ${c.act}, ${c.status}, ${c.scenes.length} ${c.scenes.length === 1 ? "beat" : "beats"}`,
+        summaryOf: (c, d) =>
+          `${chapterLongName(d, c)}, act ${c.act}, ${c.status}, ${c.scenes.length} ${c.scenes.length === 1 ? "beat" : "beats"}`,
         address: (id) => ({ kind: "chapter", bookId, id }),
+        describe: describeChapterValue,
         ...(pieces ? { ignore: PIECE_PLACE } : {}),
       },
       mine,

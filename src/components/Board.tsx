@@ -8,6 +8,8 @@ import { CardCutout, useCardHeights } from "@/components/ui/CardCutout";
 import { displaySummary } from "@/lib/drafts";
 import { chipRestLabel, chipSplit } from "@/lib/chips";
 import { ARCHIVED_DIM, archivedTitle } from "@/components/ui/ArchiveShelf";
+import { chapterLabels, dropPlace, dropRefusal, reorderDetail } from "@/lib/chapterRoles";
+import { ChapterBadge } from "@/components/ui/ChapterBadge";
 import type { Chapter } from "@/types";
 
 const statusColor = (s: Chapter["status"]) =>
@@ -55,6 +57,20 @@ function endSlot(
   // it, the block is sitting at the end and appending it would be a no-op.
   if (chapters.length - 1 - chapters.indexOf(anchor) === moving.size) return null;
   return { anchorId: anchor.id, x: anchor.x + CARD_W + GRID_GAP_X, y: anchor.y };
+}
+
+/**
+ * What a drop moves. A card in the selection takes the selection with it, unless
+ * it is dropped onto one of the selected cards: then it moves alone.
+ */
+function droppedIds(selected: Set<string>, draggedId: string, targetId: string): string[] {
+  return selected.has(draggedId) && !selected.has(targetId) ? [...selected] : [draggedId];
+}
+
+/** Would dropping here move anything? A refused target never lights up. */
+function takesDrop(selected: Set<string>, draggedId: string, targetId: string, after: boolean): boolean {
+  const { doc } = useStore.getState();
+  return !!dropPlace(doc, doc.chapters, droppedIds(selected, draggedId, targetId), targetId, after);
 }
 
 /** Is a dragged card's centre over `slot`? */
@@ -140,6 +156,14 @@ export function Board() {
   selectedRef.current = selected;
   const clearSelection = () => setSelected(new Set());
 
+  // Why the last drop put the card back; clears itself.
+  const [refusal, setRefusal] = useState<string | null>(null);
+  useEffect(() => {
+    if (!refusal) return;
+    const t = setTimeout(() => setRefusal(null), 5000);
+    return () => clearTimeout(t);
+  }, [refusal]);
+
   // Pointer drag (chapters) and background pan — via window listeners.
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
@@ -166,15 +190,17 @@ export function Board() {
             const hit = chapters.find(
               (c) => c.id !== drag.current!.id && cx >= c.x && cx <= c.x + CARD_W && cy >= c.y && cy <= c.y + CARD_H
             );
-            const hitId = hit?.id ?? null;
+            const sel = selectedRef.current;
+            const dragged = drag.current.id;
+            const hitId = hit && takesDrop(sel, dragged, hit.id, false) ? hit.id : null;
             if (dropTargetRef.current !== hitId) {
               dropTargetRef.current = hitId;
               setDropTargetId(hitId);
             }
             // A card under the cursor wins: the slot sits in the gap past the
             // last card, so the two only ever compete if cards are stacked.
-            const slot = hitId ? null : endSlot(chapters, movingSet(selectedRef.current, drag.current.id));
-            const end = !!slot && overSlot(slot, cx, cy);
+            const slot = hit ? null : endSlot(chapters, movingSet(sel, dragged));
+            const end = !!slot && takesDrop(sel, dragged, slot.anchorId, true) && overSlot(slot, cx, cy);
             if (overEndRef.current !== end) {
               overEndRef.current = end;
               setOverEnd(end);
@@ -236,6 +262,7 @@ export function Board() {
             if (slot && overSlot(slot, cx, cy)) endAnchorId = slot.anchorId;
           }
         }
+        const { ox, oy } = drag.current;
         drag.current = null;
         setDragId(null);
         setDragMoved(false);
@@ -257,20 +284,26 @@ export function Board() {
             // a rule that reads the drag direction means the same gesture onto
             // the same card can land on either side of it. The end of the book
             // is reached by its own slot instead (see `endSlot`).
-            const where = target ? `before "${target.title}"` : "to the end of the book";
-            askConfirm({
+            // The store places relative to one chapter, so "before this card"
+            // is `after: false` against the card it was dropped on, and "at the
+            // end" is `after: true` against the last chapter that isn't moving.
+            const anchorId = target ? target.id : endAnchorId!;
+            const after = !target;
+            const ids = block ?? [draggedId];
+            const { doc } = useStore.getState();
+            // Chapters and Interludes keep to the body, so the question is
+            // asked about where they will really land (see `dropPlace`).
+            const place = dropPlace(doc, doc.chapters, ids, anchorId, after);
+            // Nothing would move: put the card back off the one it was dropped on.
+            if (!place) {
+              moveChapter(draggedId, ox, oy);
+              setRefusal(dropRefusal(doc, doc.chapters, ids, anchorId, after));
+            }
+            else askConfirm({
               message: block ? `Reorder ${block.length} chapters?` : "Reorder chapters?",
-              detail: block
-                ? `The ${block.length} selected chapters will move ${where}, keeping the order they're in now. The board will re-arrange to match.`
-                : `"${dragged.title}" will move ${where}, and the board will re-arrange to match.`,
+              detail: reorderDetail(doc, doc.chapters, ids, place.targetId, place.after, !!block),
               confirmLabel: "Reorder",
               onConfirm: () => {
-                // The store places relative to one chapter, so "before this
-                // card" is `after: false` against the card it was dropped on,
-                // and "at the end" is `after: true` against the last chapter
-                // that isn't moving.
-                const anchorId = target ? target.id : endAnchorId!;
-                const after = !target;
                 if (block) {
                   reorderChapters(block, anchorId, after);
                   setSelected(new Set());
@@ -336,33 +369,35 @@ export function Board() {
   // default book id ("book-1"), which used to leave a stale camera on switch.
   const activeBookId = doc.activeBookId;
   const docId = doc.id;
-  const prevCount = useRef(chapters.length);
+  const prevIds = useRef(new Set(chapters.map((c) => c.id)));
   useEffect(() => {
     const vp = viewportRef.current;
     if (!vp) return;
     setCamera(fitToContent(chapters, vp.clientWidth, vp.clientHeight));
-    prevCount.current = chapters.length;
+    prevIds.current = new Set(chapters.map((c) => c.id));
     // Re-fit on mount and on project/book change only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docId, activeBookId]);
 
-  // When a newly added chapter lands off-screen, auto fit-to-screen.
+  // When a newly added chapter lands off-screen, auto fit-to-screen. A new
+  // chapter isn't always last: a Prologue goes first, a chapter before the Coda,
+  // and a template adds many (Replace can leave the book shorter).
+  const idKey = chapters.map((c) => c.id).sort().join();
   useEffect(() => {
-    const n = chapters.length;
-    const grew = n > prevCount.current;
-    prevCount.current = n;
-    if (!grew) return;
+    const added = chapters.filter((c) => !prevIds.current.has(c.id));
+    prevIds.current = new Set(chapters.map((c) => c.id));
+    if (!added.length) return;
     const vp = viewportRef.current;
     if (!vp) return;
-    const last = chapters[n - 1];
     const c = cam.current;
-    const sx = c.panX + last.x * c.zoom;
-    const sy = c.panY + last.y * c.zoom;
-    const visible =
-      sx >= 0 && sy >= 0 && sx + CARD_W * c.zoom <= vp.clientWidth && sy + CARD_H * c.zoom <= vp.clientHeight;
+    const visible = added.every((a) => {
+      const sx = c.panX + a.x * c.zoom;
+      const sy = c.panY + a.y * c.zoom;
+      return sx >= 0 && sy >= 0 && sx + CARD_W * c.zoom <= vp.clientWidth && sy + CARD_H * c.zoom <= vp.clientHeight;
+    });
     if (!visible) setCamera(fitToContent(chapters, vp.clientWidth, vp.clientHeight));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chapters.length]);
+  }, [idKey]);
 
   // Auto-arrange also fits the arranged grid to the visible board, so the result
   // is always on-screen. (The grid/jitter behaviour itself is unchanged.)
@@ -400,6 +435,7 @@ export function Board() {
   const onCardDown = (e: React.MouseEvent, ch: Chapter) => {
     e.stopPropagation();
     e.preventDefault();
+    setRefusal(null);
     // Modifier-click toggles selection and starts no drag: picking chapters is
     // not a gesture that should also nudge the board.
     if (e.metaKey || e.ctrlKey || e.shiftKey) {
@@ -426,8 +462,10 @@ export function Board() {
 
   // Drawn only mid-drag: it is a target, not furniture, and a permanent ghost
   // card past the end of the book would read as a chapter that isn't there.
-  const endGhost = dragId && dragMoved ? endSlot(chapters, movingSet(selected, dragId)) : null;
+  const slot = dragId && dragMoved ? endSlot(chapters, movingSet(selected, dragId)) : null;
+  const endGhost = slot && takesDrop(selected, dragId!, slot.anchorId, true) ? slot : null;
 
+  const labels = chapterLabels(doc, doc.chapters);
   const charById = (id: string) => doc.characters.find((c) => c.id === id);
   const castOf = (c: Chapter) => c.chars.flatMap((id) => charById(id) ?? []);
   const titleOf = (c: Chapter) => c.title;
@@ -548,9 +586,7 @@ export function Board() {
                 }}
               >
                 <div className="flex items-center gap-2">
-                  <span className="rounded-md bg-ink px-[7px] py-[2px] font-mono text-[11px] font-semibold text-bg">
-                    {String(c.num).padStart(2, "0")}
-                  </span>
+                  <ChapterBadge label={labels.get(c.id)!} size="card" />
                   <span
                     className="inline-block h-[7px] w-[7px] rounded-full"
                     style={{ background: statusColor(c.status) }}
@@ -615,6 +651,17 @@ export function Board() {
       {/* Selection bar. Floats over the board rather than living in the toolbar,
           because it only exists while a selection does and the toolbar is
           shared with the series map and the timeline. */}
+      {refusal && (
+        <div
+          role="status"
+          className={`pointer-events-none absolute left-1/2 max-w-[92%] -translate-x-1/2 rounded-xl bg-ink px-[16px] py-[10px] text-[12.5px] text-bg shadow-[0_12px_32px_rgba(0,0,0,0.3)] ${
+            selected.size > 0 ? "bottom-[92px]" : "bottom-[22px]"
+          }`}
+        >
+          {refusal}
+        </div>
+      )}
+
       {selected.size > 0 && (
         <div
           onMouseDown={(e) => e.stopPropagation()}

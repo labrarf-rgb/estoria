@@ -46,7 +46,7 @@ export function NotesPanel() {
   // Chips read like a character's "Appears in": the chapter number, not the
   // whole title. The title attribute carries the name (and the book/version,
   // when the pin isn't in the board on screen) so nothing is actually lost.
-  const pinLabel = (p: AssetPin) => (p.target === "world" ? p.worldName : `Ch ${p.chapterNum}`);
+  const pinLabel = (p: AssetPin) => (p.target === "world" ? p.worldName : p.chapterLabel);
 
   /** Where a pin lives, when that isn't the board already on screen. */
   const pinWhere = (p: AssetPin) =>

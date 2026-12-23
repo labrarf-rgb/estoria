@@ -63,7 +63,7 @@ export function ConfirmDialog() {
           )}
           <button
             onClick={run}
-            className="rounded-lg px-[14px] py-[8px] text-[13px] font-semibold text-white"
+            className={`rounded-lg px-[14px] py-[8px] text-[13px] font-semibold ${confirm.danger ? "text-white" : "text-bg"}`}
             style={{ background: confirm.danger ? "var(--but)" : "var(--ink)" }}
           >
             {confirm.confirmLabel ?? "Delete"}

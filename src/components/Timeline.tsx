@@ -1,3 +1,5 @@
+import { chapterLabels } from "@/lib/chapterRoles";
+import { ChapterBadge } from "@/components/ui/ChapterBadge";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CardCutout } from "@/components/ui/CardCutout";
 import { flushSync } from "react-dom";
@@ -115,6 +117,7 @@ export function Timeline() {
   const openChapter = useStore((s) => s.openChapter);
   const setChapterMode = useStore((s) => s.setChapterMode);
   const openChapterAtScene = useStore((s) => s.openChapterAtScene);
+  const labels = chapterLabels(doc, doc.chapters);
 
   const vertical = orient === "vertical";
   const prose = paneMode === "prose";
@@ -447,7 +450,7 @@ export function Timeline() {
                     else cardRefs.current.delete(c.id);
                   }}
                   onClick={() => jumpTo(c.id)}
-                  title={`Jump to chapter ${c.num}`}
+                  title={`Jump to ${labels.get(c.id)!.role ? `the ${labels.get(c.id)!.long}` : `chapter ${labels.get(c.id)!.n}`}`}
                   className={`scene-solid relative z-[20] flex cursor-pointer flex-col gap-[5px] rounded-xl border bg-card p-[10px_12px] hover:border-faint ${
                     vertical ? "" : "w-[234px] flex-none"
                   }`}
@@ -462,9 +465,7 @@ export function Timeline() {
                   }
                 >
                   <div className="flex items-center gap-[7px]">
-                    <span className="rounded-md bg-ink px-[7px] py-[2px] font-mono text-[11px] font-semibold text-bg">
-                      {String(c.num).padStart(2, "0")}
-                    </span>
+                    <ChapterBadge label={labels.get(c.id)!} size="card" />
                     <span
                       className="inline-block h-[7px] w-[7px] rounded-full"
                       style={{ background: statusColor(c.status) }}
@@ -554,9 +555,7 @@ export function Timeline() {
                     vertical ? "top-0 p-[15px_2px_9px]" : "left-0 w-max self-start p-[13px_12px_9px_0]"
                   }`}
                 >
-                  <span className="rounded bg-ink px-[6px] py-[1px] font-mono text-[10px] font-semibold text-bg">
-                    {String(c.num).padStart(2, "0")}
-                  </span>
+                  <ChapterBadge label={labels.get(c.id)!} size="chip" />
                   <span className="truncate font-serif text-[15.5px] font-semibold">
                     {c.title || "Untitled chapter"}
                   </span>
@@ -671,7 +670,7 @@ export function Timeline() {
                         <div
                           key={i}
                           onClick={() => openChapterAtScene(c.id, i)}
-                          title={`Open chapter ${c.num} at scene ${i + 1}`}
+                          title={`Open ${labels.get(c.id)!.role ? `the ${labels.get(c.id)!.long}` : `chapter ${labels.get(c.id)!.n}`} at scene ${i + 1}`}
                           className="scene-solid group absolute z-[5] flex cursor-pointer flex-col gap-[7px] rounded-[11px] border border-rule bg-card p-[12px_13px] shadow-[var(--shadow)] hover:border-[var(--therefore)]"
                           style={{
                             left: g.nodes[i].x,

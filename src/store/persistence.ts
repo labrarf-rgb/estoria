@@ -1,3 +1,4 @@
+import { ROLE_NAMES, roleOf, usesRoles } from "@/lib/chapterRoles";
 import { readRelationshipFields } from "@/lib/relationships";
 import { readPaceLog } from "@/lib/paceLog";
 import {
@@ -1527,17 +1528,23 @@ export function normalizeDoc(raw: unknown): StoryDoc {
 
   const title = typeof d.projectTitle === "string" && d.projectTitle ? d.projectTitle : "Untitled Story";
 
+  // A blank title becomes what the chapter is called on screen: its role, or
+  // its shown number (roles aren't counted).
+  let roles = 0;
   const chapters: Chapter[] = d.chapters.map((c, i) => {
     const p = (c ?? {}) as Partial<Chapter>;
     const scenes = Array.isArray(p.scenes) && p.scenes.length ? p.scenes : ["New scene."];
     const { kind: _k, keepLineBreaks: _l, section: _s, ...known } = p;
+    const role = usesRoles(d) ? roleOf(p) : null;
+    const fallback = role ? ROLE_NAMES[role] : `Chapter ${i + 1 - roles}`;
+    if (role) roles++;
     return {
       ...known,
       id: p.id || `c-file-${i}`,
       num: typeof p.num === "number" ? p.num : i + 1,
       act: typeof p.act === "number" ? p.act : 1,
       status: p.status === "done" || p.status === "draft" ? p.status : "idea",
-      title: p.title || `Chapter ${i + 1}`,
+      title: p.title || fallback,
       words: typeof p.words === "number" ? p.words : 0,
       x: typeof p.x === "number" ? p.x : 60 + (i % 4) * 316,
       y: typeof p.y === "number" ? p.y : 90 + Math.floor(i / 4) * 224,

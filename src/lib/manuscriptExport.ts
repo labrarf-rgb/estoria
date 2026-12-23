@@ -1,3 +1,4 @@
+import { chapterHeading, chapterLabels } from "@/lib/chapterRoles";
 import type { AuthorDetails, Chapter, StoryDoc } from "@/types";
 import { bylineOf, contactLines } from "@/lib/author";
 import { countWords, parseBlocks, taskItem, type Block } from "@/lib/manuscript";
@@ -46,8 +47,11 @@ const pieceTitle = (c: Chapter): string => c.title.trim() || "Untitled";
 export const manuscriptWordCount = (doc: StoryDoc): number =>
   doc.chapters.reduce((n, c) => n + (c.manuscript ? countWords(c.manuscript) : 0), 0);
 
-const chapterHeading = (c: Chapter): string =>
-  c.title.trim() ? `Chapter ${c.num}. ${c.title.trim()}` : `Chapter ${c.num}`;
+/** Heading for a written chapter, numbered from the whole book, not the written ones. */
+function headings(doc: StoryDoc): (c: Chapter) => string {
+  const labels = chapterLabels(doc, doc.chapters);
+  return (c) => chapterHeading(labels.get(c.id)!, c.title);
+}
 
 /**
  * Markdown joins a single line break into the paragraph; a trailing double
@@ -76,9 +80,10 @@ export function buildManuscriptMarkdown(doc: StoryDoc): string {
   }
   // A single piece is one text under its title: no chapter heading to add.
   const piece = isPiece(doc);
+  const heading = headings(doc);
   for (const c of writtenChapters(doc)) {
     const body = (c.manuscript ?? "").trim();
-    if (!piece) parts.push(`## ${chapterHeading(c)}`, "");
+    if (!piece) parts.push(`## ${heading(c)}`, "");
     parts.push(doc.keepLineBreaks ? hardBreaks(body) : body, "");
   }
   return `${parts.join("\n").replace(/\n{4,}/g, "\n\n\n").trim()}\n`;
@@ -89,6 +94,7 @@ export function buildManuscriptText(doc: StoryDoc): string {
   const parts = [doc.projectTitle.toUpperCase(), ""];
   const piece = isPiece(doc);
   const anthology = isAnthology(doc);
+  const heading = headings(doc);
   const opensAt = new Map(anthology ? anthologyEntries(doc).map((e) => [e.c.id, e.opens]) : []);
   for (const c of writtenChapters(doc)) {
     // Line breaks are per piece in an anthology, the project's anywhere else.
@@ -98,7 +104,7 @@ export function buildManuscriptText(doc: StoryDoc): string {
       const opens = opensAt.get(c.id);
       if (opens) parts.push("", "", opens.toUpperCase(), "");
       parts.push("", pieceTitle(c).toUpperCase(), "");
-    } else if (!piece) parts.push("", chapterHeading(c).toUpperCase(), "");
+    } else if (!piece) parts.push("", heading(c).toUpperCase(), "");
     for (const b of parseBlocks(c.manuscript ?? "")) {
       if (b.kind === "hr") parts.push("#", "");
       else if (b.kind === "ul" || b.kind === "ol") parts.push(...b.items.map(plain), "");
@@ -473,12 +479,14 @@ export function buildDocx(doc: StoryDoc, author: AuthorDetails): Uint8Array {
       body.push(para("", {}, L));
       body.push(...chapterParagraphs(c.manuscript ?? "", keepLines, L));
     }
-  } else
-  for (const c of writtenChapters(doc)) {
-    // A piece starts its text under its own title rather than a chapter heading.
-    body.push(para(runsFor(piece ? title : chapterHeading(c)), { align: "center", pageBreakBefore: true }, L));
-    body.push(para("", {}, L));
-    body.push(...chapterParagraphs(c.manuscript ?? "", !!doc.keepLineBreaks, L));
+  } else {
+    const heading = headings(doc);
+    for (const c of writtenChapters(doc)) {
+      // A piece starts its text under its own title rather than a chapter heading.
+      body.push(para(runsFor(piece ? title : heading(c)), { align: "center", pageBreakBefore: true }, L));
+      body.push(para("", {}, L));
+      body.push(...chapterParagraphs(c.manuscript ?? "", !!doc.keepLineBreaks, L));
+    }
   }
 
   // Two sections. The front matter has no header and no number; the text is
@@ -554,9 +562,10 @@ function bookBody(doc: StoryDoc, title: string, byline: string, L: DocxLayout): 
       sections.push([...opening(pieceTitle(c)), ...chapterParagraphs(c.manuscript ?? "", keepLines, L)]);
     }
   } else {
+    const heading = headings(doc);
     for (const c of writtenChapters(doc)) {
       sections.push([
-        ...opening(piece ? title : chapterHeading(c)),
+        ...opening(piece ? title : heading(c)),
         ...chapterParagraphs(c.manuscript ?? "", !!doc.keepLineBreaks, L),
       ]);
     }

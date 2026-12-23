@@ -1,3 +1,4 @@
+import { RoleBadge, keepRoleTitle } from "@/components/ui/RoleBadge";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "@/store/useStore";
 import { flushNow } from "@/store/persistence";
@@ -305,9 +306,7 @@ export function ManuscriptModal({ ch, page = false }: { ch: Chapter; page?: bool
           }`}
         >
           {!page && (
-            <span className="mt-[6px] rounded-[7px] bg-ink px-[9px] py-[4px] font-mono text-[13px] font-semibold text-bg">
-              {String(ch.num).padStart(2, "0")}
-            </span>
+            <RoleBadge ch={ch} />
           )}
           {/* A floor under the title (the 240px in the grid), so a crowded
               header wraps its buttons rather than clipping the chapter name. */}
@@ -317,6 +316,7 @@ export function ManuscriptModal({ ch, page = false }: { ch: Chapter; page?: bool
               onChange={(e) =>
                 titleIsProject ? setProjectTitle(e.target.value) : editChapterText(ch.id, { title: e.target.value })
               }
+              onBlur={() => keepRoleTitle(ch.id)}
               placeholder={page ? "Title" : "Chapter title"}
               className="w-full bg-transparent font-serif text-[24px] font-semibold leading-tight text-ink outline-none placeholder:text-faint"
             />

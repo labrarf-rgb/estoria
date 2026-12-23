@@ -1,3 +1,4 @@
+import { chapterLabels } from "@/lib/chapterRoles";
 import type { Asset, Chapter, PinnedRef, StoryDoc, TodoItem, VersionData } from "@/types";
 
 /**
@@ -67,7 +68,8 @@ export interface ChapterPin {
   draftId: string;
   draftName: string;
   chapterId: string;
-  chapterNum: number;
+  /** "Ch 3", or the chapter's role ("Prologue"). */
+  chapterLabel: string;
   chapterTitle: string;
   current: boolean;
 }
@@ -97,6 +99,8 @@ export function findAssetPins(doc: StoryDoc, assetId: string): AssetPin[] {
     draftName: string,
     current: boolean
   ) => {
+    // Each board numbers its own chapters.
+    const labels = chapterLabels(doc, chapters);
     for (const c of chapters) {
       if (!c.refs?.some((r) => r.assetId === assetId)) continue;
       pins.push({
@@ -106,7 +110,7 @@ export function findAssetPins(doc: StoryDoc, assetId: string): AssetPin[] {
         draftId,
         draftName,
         chapterId: c.id,
-        chapterNum: c.num,
+        chapterLabel: labels.get(c.id)!.short,
         chapterTitle: c.title,
         current,
       });

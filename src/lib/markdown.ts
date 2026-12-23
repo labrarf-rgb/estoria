@@ -1,3 +1,4 @@
+import { ROLE_NAMES, chapterLabels, isRoleTitle, numberedCount } from "@/lib/chapterRoles";
 import { kindName, kindOf, otherEnd, tiesOf } from "@/lib/relationships";
 import { inOrder, isAnthology } from "@/lib/anthology";
 import {
@@ -5,6 +6,7 @@ import {
   SCHEMA_VERSION,
   type Chapter,
   type ChapterLink,
+  type ChapterRole,
   type Character,
   type ConnType,
   type StoryDoc,
@@ -71,7 +73,7 @@ export function buildMarkdown(doc: StoryDoc): string {
   // An anthology counts pieces. The rest of the layout stays the book's (Act
   // headings, numbered `###` entries), because that is all parseImportMarkdown
   // reads back: section headings in their place would drop every piece.
-  const n = doc.chapters.length;
+  const n = numberedCount(doc, doc.chapters);
   const units = isAnthology(doc) ? (n === 1 ? "piece" : "pieces") : "chapters";
   let md = `# ${bookTitle}\n\nMapped in Estoria. ${total.toLocaleString()} words across ${n} ${units}.\n`;
 
@@ -117,14 +119,27 @@ export function buildMarkdown(doc: StoryDoc): string {
   // order is `num` alone: one Act I in reading order, which the importer reads
   // back in the same order (review S3). A book groups by act as always.
   const anthology = isAnthology(doc);
-  const acts = anthology ? [1] : [...new Set(doc.chapters.map((c) => c.act))];
   const listed = anthology ? inOrder(doc.chapters) : doc.chapters;
-  acts.forEach((a) => {
+  const labels = chapterLabels(doc, doc.chapters);
+  const runs: { a: number; list: Chapter[] }[] = [];
+  for (const c of listed) {
+    const a = anthology ? 1 : c.act;
+    const last = runs[runs.length - 1];
+    if (last?.a === a) last.list.push(c);
+    else runs.push({ a, list: [c] });
+  }
+  runs.forEach(({ a, list }) => {
     md += `\n## Act ${roman(a)}\n`;
-    listed
-      .filter((c) => anthology || c.act === a)
+    list
       .forEach((c) => {
-        md += `\n### ${c.num}. ${c.title}  ·  ${c.words.toLocaleString()} words\n> ${displaySummary(c)}\n\n**Scenes**\n`;
+        const { role, n } = labels.get(c.id)!;
+        // A role has no number: "### Prologue. Title", or "### Prologue".
+        const head = !role
+          ? `${n}. ${c.title}`
+          : isRoleTitle(c.title, role)
+            ? ROLE_NAMES[role]
+            : `${ROLE_NAMES[role]}. ${c.title}`;
+        md += `\n### ${head}  ·  ${c.words.toLocaleString()} words\n> ${displaySummary(c)}\n\n**Scenes**\n`;
         c.scenes.forEach((s, j) => {
           md += `${j + 1}. ${s}\n`;
         });
@@ -414,6 +429,7 @@ interface ParsedChapter {
   num: number;
   act: number;
   title: string;
+  role?: ChapterRole;
   words: number;
   summary: string;
   scenes: string[];
@@ -465,7 +481,15 @@ function parseActChapters(act: number, body: string[]): ParsedChapter[] {
       words = parseInt(wordsM[1].replace(/,/g, ""), 10) || 0;
       rest = rest.slice(0, wordsM.index).replace(/[·|,\-\s]+$/, "");
     }
-    const title = clean(rest) || `Chapter ${num}`;
+    // An unnumbered "Prologue", "Prologue. Title" (or with a colon or dash) is that
+    // role; "1. Prologue" is a chapter.
+    const roleM = numM
+      ? null
+      : clean(rest).match(/^(prologue|interlude|coda|epilogue)(?:(?:\s*[.:]|\s+-|\s*[–—])\s+(.*))?$/i);
+    const role = roleM ? (roleM[1].toLowerCase() as ChapterRole) : undefined;
+    const title = role
+      ? roleM![2]?.trim() || ROLE_NAMES[role]
+      : clean(rest) || `Chapter ${num}`;
 
     // The prose comes off the end first: from `#### Manuscript` to the end of the
     // chapter is text, not structure, and must not meet the scene matcher below.
@@ -531,6 +555,7 @@ function parseActChapters(act: number, body: string[]): ParsedChapter[] {
       num,
       act,
       title,
+      ...(role ? { role } : {}),
       words,
       summary,
       scenes: scenes.length ? scenes : ["New scene."],
@@ -626,6 +651,7 @@ export function parseImportMarkdown(text: string, fileName = "import.md"): Parse
       act: pc.act,
       status: "idea",
       title: pc.title,
+      ...(pc.role ? { role: pc.role } : {}),
       summary: pc.summary,
       words: pc.words,
       x: margin + col * (CARD_W + gapX),

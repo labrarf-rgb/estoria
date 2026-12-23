@@ -1,3 +1,4 @@
+import { numberedCount } from "@/lib/chapterRoles";
 import { useEffect, useState } from "react";
 import { docHasContent, useStore } from "@/store/useStore";
 import { useHydrated, useLoadState } from "@/store/hydration";
@@ -81,7 +82,7 @@ export function Welcome() {
                   {doc.projectTitle}
                 </div>
                 <div className="text-[12.5px] text-soft">
-                  {summarize(doc.chapters.length, doc.characters.length, doc.world.length)} · saved
+                  {summarize(numberedCount(doc, doc.chapters), doc.characters.length, doc.world.length)} · saved
                   in this browser
                 </div>
               </div>

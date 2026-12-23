@@ -1,3 +1,15 @@
+import {
+  ROLE_NAMES,
+  appendIndex,
+  dropPlace,
+  relabel,
+  insertIndex,
+  numberedCount,
+  replaceQuestion,
+  roleOf,
+  splitForReplace,
+  usesRoles,
+} from "@/lib/chapterRoles";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import {
@@ -8,6 +20,8 @@ import {
   type BookData,
   type BookMeta,
   type Chapter,
+  type ChapterLink,
+  type ChapterRole,
   type ChartPos,
   type Character,
   type ConnType,
@@ -37,6 +51,7 @@ import {
   type ChapterJoin,
 } from "@/lib/piece";
 import { writeSavedCopyFile } from "@/lib/sync";
+import { filledTitle, forgetFilledTitle, forgetFilledTitles, rememberFilledTitle } from "@/lib/filledTitles";
 import { isApplyingRemote, isReadOnly, subscribeReadOnly, whileApplyingRemote } from "@/lib/readOnly";
 import { appliesToBoard, appliesToSeries, layoutBooks, layoutChapters, type TempLayout } from "@/lib/tempArrange";
 import { refreshStorageUse } from "@/lib/storageDurability";
@@ -91,7 +106,9 @@ import {
   bestColumns,
   bestBookColumns,
   bookAutoArrange,
+  CARD_H,
   CARD_W,
+  GRID_GAP_Y,
   sceneAutoArrange,
   sceneColumnsForWidth,
   type Camera,
@@ -466,7 +483,10 @@ interface StoreState extends UiState {
   reorderChapters: (ids: string[], targetId: string, after: boolean) => void;
   /** Delete several chapters at once. Refused if it would empty the book. */
   deleteChapters: (ids: string[]) => void;
-  addChapter: () => void;
+  /** Add a chapter, or a Prologue / Interlude / Coda / Epilogue, in its place. */
+  addChapter: (role?: ChapterRole) => void;
+  /** Mark a chapter with a role, or back to an ordinary chapter (null), and move it where that label belongs. */
+  setChapterRole: (id: string, role: ChapterRole | null) => void;
   deleteChapter: (id: string) => void;
   autoArrangeBoard: () => void;
   setBoardSize: (w: number, h: number) => void;
@@ -520,6 +540,8 @@ interface StoreState extends UiState {
 
   // ---- templates / import ----
   applyTemplate: (tplId: string, mode: "insert" | "replace") => void;
+  /** A book template's Insert / Replace button: Replace asks first. */
+  chooseTemplate: (tplId: string, mode: "insert" | "replace") => void;
   /** A short story's template: beats become scenes (`lib/shortStoryTemplates.ts`). */
   applyStoryTemplate: (tplId: string, mode: "insert" | "replace") => void;
   /** The window's Use button: applies at once, or asks first when there are written scenes. */
@@ -953,6 +975,25 @@ const spliceSceneBlock = (
 const renumber = (chapters: Chapter[]): Chapter[] =>
   chapters.map((c, i) => ({ ...c, num: i + 1 }));
 
+/** The chapter chain in board order, keeping the type of any adjacency that already existed. */
+const rechain = (chapters: Chapter[], old: ChapterLink[]): ChapterLink[] => {
+  const prevType = new Map(old.map((l) => [`${l.fromId}>${l.toId}`, l.type]));
+  return chapters.slice(0, -1).map((c, i) => ({
+    fromId: c.id,
+    toId: chapters[i + 1].id,
+    type: prevType.get(`${c.id}>${chapters[i + 1].id}`) ?? ("therefore" as const),
+  }));
+};
+
+/** A spot for a card inserted mid-book that covers no other: beside its neighbor, else below it. */
+const freeSpot = (chapters: Chapter[], x: number, belowX: number, belowY: number): Vec2 => {
+  const taken = (p: Vec2) => chapters.some((c) => Math.abs(c.x - p.x) < CARD_W && Math.abs(c.y - p.y) < CARD_H);
+  if (!taken({ x, y: belowY })) return { x, y: belowY };
+  let spot = { x: belowX, y: belowY + CARD_H + GRID_GAP_Y };
+  while (taken(spot)) spot = { x: spot.x, y: spot.y + CARD_H + GRID_GAP_Y };
+  return spot;
+};
+
 const initialUi: UiState = {
   theme: "light",
   themeMode: "light",
@@ -1136,8 +1177,8 @@ export const useStore = create<StoreState>()(
           label: formLabel(d),
           books: d.books.length,
           chapters:
-            d.chapters.length +
-            Object.values(d.bookData || {}).reduce((a, b) => a + (b.chapters?.length ?? 0), 0),
+            numberedCount(d, d.chapters) +
+            Object.values(d.bookData || {}).reduce((a, b) => a + numberedCount(d, b.chapters ?? []), 0),
           parts: d.chapters[0]?.scenes.length ?? 0,
           kind: d.kind,
           words: d.chapters.reduce((a, c) => a + c.words, 0),
@@ -1612,10 +1653,12 @@ export const useStore = create<StoreState>()(
           const chapters = s.doc.chapters.slice();
           const fromIdx = chapters.findIndex((c) => c.id === id);
           if (fromIdx === -1) return s;
+          const place = dropPlace(s.doc, s.doc.chapters, [id], targetId, after);
+          if (!place) return s;
           const [moved] = chapters.splice(fromIdx, 1);
-          let toIdx = chapters.findIndex((c) => c.id === targetId);
+          let toIdx = chapters.findIndex((c) => c.id === place.targetId);
           if (toIdx === -1) toIdx = chapters.length;
-          else if (after) toIdx += 1;
+          else if (place.after) toIdx += 1;
           chapters.splice(toIdx, 0, moved);
           const ordered = renumber(chapters);
           const prevType = new Map(s.doc.links.map((l) => [`${l.fromId}>${l.toId}`, l.type]));
@@ -1646,9 +1689,11 @@ export const useStore = create<StoreState>()(
           const rest = s.doc.chapters.filter((c) => !moving.has(c.id));
           const block = s.doc.chapters.filter((c) => moving.has(c.id));
           if (block.length === 0) return s;
-          let toIdx = rest.findIndex((c) => c.id === targetId);
+          const place = dropPlace(s.doc, s.doc.chapters, ids, targetId, after);
+          if (!place) return s;
+          let toIdx = rest.findIndex((c) => c.id === place.targetId);
           if (toIdx === -1) toIdx = rest.length;
-          else if (after) toIdx += 1;
+          else if (place.after) toIdx += 1;
           const spliced = rest.slice();
           spliced.splice(toIdx, 0, ...block);
           const ordered = renumber(spliced);
@@ -1690,29 +1735,66 @@ export const useStore = create<StoreState>()(
           };
         }),
 
-      addChapter: () =>
+      addChapter: (role) =>
         set((s) => {
           const list = s.doc.chapters;
-          const last = list[list.length - 1];
+          const at = insertIndex(s.doc, list, role ?? null);
+          const atEnd = at === list.length;
+          // The chapter it follows; a Prologue goes first and follows nothing.
+          const prev = list[at - 1];
+          const near = prev ?? list[0];
           const nc: Chapter = {
             id: uid("c"),
-            num: list.length + 1,
-            act: last ? last.act : 1,
+            num: at + 1,
+            act: near ? near.act : 1,
             status: "idea",
-            title: "",
+            title: role ? ROLE_NAMES[role] : "",
+            ...(role ? { role } : {}),
             summary: "",
             words: 0,
-            x: last ? last.x + CARD_W + 72 : 60,
-            y: last ? last.y : 90,
+            ...(atEnd
+              ? { x: prev ? prev.x + CARD_W + 72 : 60, y: prev ? prev.y : 90 }
+              : freeSpot(list, prev ? prev.x + CARD_W + 72 : list[0].x - CARD_W - 72, near.x, near.y)),
             chars: [],
             scenes: [""],
             sceneLinks: [],
             refs: [],
           };
-          const links = last
-            ? s.doc.links.concat({ fromId: last.id, toId: nc.id, type: "therefore" })
-            : s.doc.links;
-          return { doc: { ...s.doc, chapters: list.concat(nc), links }, view: "board", arrangeN: 0 };
+          if (role) rememberFilledTitle(s.doc, nc.id, nc.title);
+          if (atEnd) {
+            const links = prev
+              ? s.doc.links.concat({ fromId: prev.id, toId: nc.id, type: "therefore" })
+              : s.doc.links;
+            return { doc: { ...s.doc, chapters: list.concat(nc), links }, view: "board", arrangeN: 0 };
+          }
+          const chapters = renumber([...list.slice(0, at), nc, ...list.slice(at)]);
+          return {
+            doc: { ...s.doc, chapters, links: rechain(chapters, s.doc.links) },
+            view: "board",
+            arrangeN: 0,
+          };
+        }),
+
+      setChapterRole: (id, role) =>
+        set((s) => {
+          const target = s.doc.chapters.find((c) => c.id === id);
+          if (!target || roleOf(target) === role) return s;
+          const filled = filledTitle(s.doc, id);
+          const next = relabel(s.doc, s.doc.chapters, id, role, filled);
+          // Remember a title filled over a blank or an earlier fill, never one
+          // that replaced something typed.
+          if (role && (!target.title.trim() || target.title === filled))
+            rememberFilledTitle(s.doc, id, next.chapters.find((c) => c.id === id)!.title);
+          else forgetFilledTitle(s.doc, id);
+          if (!next.moved) return { doc: { ...s.doc, chapters: next.chapters } };
+          // Label, place and board change together, as one step. The view is
+          // left alone: the chapter window stays open where it was.
+          const cols = bestColumns(next.chapters.length, s.boardW, s.boardH);
+          const { chapters, arrangeN } = autoArrange(next.chapters, s.arrangeN, cols);
+          return {
+            doc: { ...s.doc, chapters, links: rechain(next.chapters, s.doc.links) },
+            arrangeN,
+          };
         }),
 
       deleteChapter: (id) =>
@@ -1813,12 +1895,16 @@ export const useStore = create<StoreState>()(
       // Versions are standalone forks, so text edits always write the chapter
       // directly — only the active version's board is loaded.
       editChapterText: (id, patch) =>
-        set((s) => ({
-          doc: {
-            ...s.doc,
-            chapters: s.doc.chapters.map((c) => (c.id === id ? { ...c, ...patch } : c)),
-          },
-        })),
+        set((s) => {
+          // Once the title field is typed in, the title is the writer's.
+          if (patch.title !== undefined) forgetFilledTitle(s.doc, id);
+          return {
+            doc: {
+              ...s.doc,
+              chapters: s.doc.chapters.map((c) => (c.id === id ? { ...c, ...patch } : c)),
+            },
+          };
+        }),
 
       toggleChapterChar: (id, charId) =>
         set((s) => ({
@@ -2345,12 +2431,20 @@ export const useStore = create<StoreState>()(
           const gapX = 72;
           const gapY = 82;
           const m = 46;
-          const base = mode === "replace" ? [] : s.doc.chapters.slice();
-          const startNum = base.length;
+          // Insert lands before a closing Coda / Epilogue. Replace keeps the
+          // role chapters around the new ones and removes the rest.
+          const list = s.doc.chapters;
+          const at = appendIndex(s.doc, list);
+          const kept = splitForReplace(s.doc, list);
+          const head = mode === "replace" ? kept.before : list.slice(0, at);
+          const tail = mode === "replace" ? kept.after : list.slice(at);
+          const startNum = head.length;
+          const spot = (idx: number) => ({
+            x: m + (idx % cols) * (CARD_W + gapX),
+            y: m + Math.floor(idx / cols) * (142 + gapY),
+          });
           const made: Chapter[] = tpl.beats.map(([title, act, summary], i) => {
             const idx = startNum + i;
-            const col = idx % cols;
-            const row = Math.floor(idx / cols);
             return {
               id: uid("c"),
               num: idx + 1,
@@ -2359,23 +2453,23 @@ export const useStore = create<StoreState>()(
               title,
               summary: summary ?? "",
               words: 0,
-              x: m + col * (CARD_W + gapX),
-              y: m + row * (142 + gapY),
+              ...spot(idx),
               chars: [],
               scenes: [""],
               sceneLinks: [],
               refs: [],
             };
           });
-          const chapters = base.concat(made);
+          // Kept cards move on the grid with the new ones, so none lands on another.
+          const place = (c: Chapter, idx: number) => ({ ...c, ...spot(idx), rot: 0 });
+          const chapters = renumber([
+            ...(mode === "replace" ? head.map(place) : head),
+            ...made,
+            ...tail.map((c, i) => place(c, startNum + made.length + i)),
+          ]);
           // Rebuild the chain but keep the type of any adjacency that already
           // existed — inserting a template must not reset but/and links.
-          const prevType = new Map(s.doc.links.map((l) => [`${l.fromId}>${l.toId}`, l.type]));
-          const links = chapters.slice(0, -1).map((c, i) => ({
-            fromId: c.id,
-            toId: chapters[i + 1].id,
-            type: prevType.get(`${c.id}>${chapters[i + 1].id}`) ?? ("therefore" as const),
-          }));
+          const links = rechain(chapters, s.doc.links);
           return {
             doc: { ...s.doc, chapters, links },
             view: "board",
@@ -2384,6 +2478,16 @@ export const useStore = create<StoreState>()(
             newMenu: false,
           };
         }),
+
+      chooseTemplate: (tplId, mode) => {
+        const tpl = TEMPLATES.find((t) => t.id === tplId);
+        if (!tpl || isReadOnly()) return;
+        const apply = () => get().applyTemplate(tplId, mode);
+        const { doc } = get();
+        const question = mode === "replace" ? replaceQuestion(doc, doc.chapters, tpl.name) : null;
+        if (!question) return apply();
+        get().askConfirm({ ...question, confirmLabel: "Replace", danger: true, onConfirm: apply });
+      },
 
       applyStoryTemplate: (tplId, mode) =>
         set((s) => {
@@ -2451,6 +2555,8 @@ export const useStore = create<StoreState>()(
       reopenDraft: () => set((s) => ({ doc: { ...s.doc, pace: reopenDraft(s.doc.pace, Date.now()) } })),
 
       replaceDoc: (doc) => {
+        // A pulled document may carry titles typed elsewhere.
+        forgetFilledTitles();
         dropTyping();
         set((s) => ({
           doc: reconcileWords(withMainDraft({ ...keepPaceHistory(doc, s.doc), schemaVersion: SCHEMA_VERSION })),
@@ -3179,8 +3285,16 @@ export const useStore = create<StoreState>()(
       },
 
       // Closing the chapter drops any note/image ref left with nothing in it.
-      closeChapter: () =>
-        set((s) => ({ openCh: null, focusScene: null, ...(isReadOnly() ? null : prunedState(s)) })),
+      closeChapter: () => {
+        const s = get();
+        const open = s.doc.chapters.find((c) => c.id === s.openCh);
+        const role = open && usesRoles(s.doc) ? roleOf(open) : null;
+        if (open && role && !open.title.trim()) {
+          s.editChapterText(open.id, { title: ROLE_NAMES[role] });
+          rememberFilledTitle(s.doc, open.id, ROLE_NAMES[role]);
+        }
+        set((s) => ({ openCh: null, focusScene: null, ...(isReadOnly() ? null : prunedState(s)) }));
+      },
       toggleNewMenu: () => set((s) => ({ newMenu: !s.newMenu })),
       closeNewMenu: () => set({ newMenu: false }),
       setPanel: (panel, open) =>
@@ -3366,6 +3480,11 @@ if (useStore.persist.hasHydrated()) markHydrated();
 
 // Read only's window-only arrangement (lib/tempArrange.ts) belongs to one
 // project and book in one Read only session: drop it when any of those change.
+// Filled-in titles are remembered for one project at a time.
+useStore.subscribe((s, prev) => {
+  if (s.doc.id !== prev.doc.id) forgetFilledTitles();
+});
+
 useStore.subscribe((s, prev) => {
   if (s.tempLayout && (s.doc.id !== prev.doc.id || s.doc.activeBookId !== prev.doc.activeBookId)) {
     useStore.setState({ tempLayout: null, tempNoteDismissed: false });

@@ -319,6 +319,8 @@ estoria/
    │  ├─ inline.ts            # inline-markdown tokenizer, shared by the reading
    │  │                       #   view and the .docx runs so they cannot drift
    │  ├─ zip.ts               # minimal store-only ZIP writer (a .docx is a ZIP)
+   │  ├─ chapterRoles.ts      # Prologue / Interlude / Coda / Epilogue: shown numbers, placement, wording
+   │  ├─ filledTitles.ts      # titles filled in from a label, in memory only
    │  ├─ templates.ts         # story-structure skeletons (34 cards, 3 facets)
    │  ├─ shortStoryTemplates.ts # the short story set drawn from them (Blank + 16,
    │  │                       #   2 groups) and how one becomes scenes
@@ -536,6 +538,7 @@ Legend: ✅ done · 🟡 partial · ⬜ not started
 | Notes | Story notes editor | ✅ | Auto-saved, in export. |
 | Notes | Images downscaled on import | ✅ | `readImageForStorage` in `lib/files.ts` (2026-08-18), used by both upload sites — image assets and book covers. Longest edge 2048, measured against the lightbox (92vw, then 1.6× on click) rather than picked round; JPEG at 0.85 **unless** the source can carry alpha and does, since a transparent PNG re-encoded as JPEG comes back on a black background. GIF and SVG never touch a canvas (one would lose its animation, the other its vectors). An image already within the edge and under 1MB is stored byte-for-byte. It never rejects: an undecodable format, a canvas that will not paint, or a re-encode that comes out bigger all fall back to the original data URL — this is an optimisation, not a gate. The reason it matters after the pictures left localStorage is that the *document* is still what gets exported, synced and read by the Android app. |
 | Templates | Insert / replace skeletons | ✅ | 33 structures + blank starter (34 template cards), every structure carrying per-chapter writing prompts; incl. 9 life-story arcs and 14 genre beat sheets (4 of them magical realism, Session 50); facet filter bar. The card's tag pill is **pinned to the right edge**, not trailed after the name (Session 54) — the name is what varies in length, so trailing it put the tag in a different place on every card, and on a two-line name it squeezed the pill until its own text wrapped. `items-start` keeps the tag on the name's first line; `shrink-0` is what stops the pill breaking. |
+| Chapters | Chapter roles | ✅ | **2026-12-22, tested by Ray on localhost** (`docs/book-sections/`). Web only, **no schema bump**: see "Chapter roles" below. The Android app keeps `role` but shows these as ordinary chapters until it is updated. |
 | Templates | Short story templates | ✅ | **2026-12-13, shipped after Ray's local test** (`docs/short-story-templates/`, PROJECT.md). Web only, **no schema bump**; the phone is unchanged and shows the result as plain scenes. A short story (not an essay, poem or Other) has **File → Use a template**, and the window opens by itself after New project → Short story. Its set is Blank (one empty scene) plus 16 of the book structures (`lib/shortStoryTemplates.ts`), with filters **All / Structure / Genre**, each template in exactly one group; it opens on All. Each card has one **Use** button. With no written scenes it applies at once; otherwise a dialog offers **Cancel / Insert / Replace** (`ConfirmDialog` `altAction`). Insert drops blank cards at the end of the writer's scenes (blanks between written ones stay), the dialog's count follows the document while it is open, and applying a template leaves scene select mode. Beats become scenes on the Map (`"Title: prompt"`, within the 200-character cap; 8 structures reworded for scenes, genre prompts as they are). Template acts are dropped and prose in Write is never touched. With a story target, each scene card shows its even share ("~630 words", display only). Books keep all 34 cards and their Replace / Insert buttons; the path is `applyStoryTemplate`, not `applyTemplate`. **Known limit:** a Map scene card shows three lines and scrolls past about 90 characters (as in book chapters), so many prompts read in full only in Write's beat rail. |
 | Import | AI prompt + markdown parse | ✅ | Prompt copy, drop-to-parse, summary card, opens as a new project. Parser tolerates AI drift (Session 43). Validation still only errors on 0 chapters. **A numbered marker alone on its line (`2.`, `2)`) is an empty beat**, not a stray number — a blank scene exports as `2. ` and arrives trimmed, so without this rule it vanished and every later link shifted up a seam. Only the **numbered** form may stand alone; bullets still require their space, because relaxing the shared rule to `\s*` would read a lone `*`, an emphasised line (`*She lies here*`), `---`, `+1 …` and `3.5 hours later` (as "5 hours later") all as beats — the exact drift tolerance Session 43 exists to protect. **The export format did not change.** |
 | Import | Manuscript comes with it | ✅ | A **Map only / Map + manuscript** toggle in step 1 swaps the copied prompt (2026-08-06). With prose on, each chapter carries its text under `#### Manuscript`, last in the chapter, ending at the next `###`/`##`; the parser lifts that block off the chunk **before** the scene matcher runs, or a paragraph beginning `- ` or `1. ` would be read as a beat. Prose lands in `chapter.manuscript` and the chapter opens as `draft` rather than `idea`. `manuscript` is left **undefined** when the block is missing or wordless, because that is the value `syncChapterWords` reads as "never drafted". No new counting code: the parser hands each written chapter to `withManuscript`, which promotes the AI's estimate to `target`, and `openDoc`'s `reconcileWords` then counts the real prose — cards read `27 / 3.2k words`. (Until 2026-10-04 the promotion happened inside `reconcileWords` itself; see the *Word count is derived* row.) Off by default: the map costs a page, the prose is the whole book. The prompt asks for parts split at chapter boundaries rather than a compressed book, and forbids summaries or `[chapter continues]` in place of text. |
@@ -567,6 +570,64 @@ Legend: ✅ done · 🟡 partial · ⬜ not started
 | Persist | Project / book renaming | ✅ | `EditableName` in the toolbar identity line — series ▸ book breadcrumb, both editable. |
 | App | A crash you can get out of | ✅ | **2026-09-07.** React's answer to a component that throws mid-render is to unmount the whole tree, which is a white page — and in the installed app there is no address bar to reload from, so the only move left was quit and restart. Two `ErrorBoundary`s now stand between that and the writer. **Around the chapter modal**, keyed on `openCh` + `chapterMode`: a chapter that will not draw costs you the chapter, not the session, so the board, the toolbar and everything unsaved stay live behind a card offering *Close the chapter* / *Try again* / *Download a copy*, and the key re-arms the boundary as you navigate — without it one bad chapter would poison every chapter opened after it. **At the root**, in `main.tsx`: everything else lands on a full page saying the writing is saved, with *Reload Estoria* as the way out. Both write the error and its component stack to the console, and both put a whole-project `.estoria.json` one click away (`downloadProjectFile` straight off `useStore.getState()`), the same instinct as `Recovery`'s rescued copy — say nothing is lost, put a copy within reach, then offer the way on. Honest limits: **render errors only** (handlers, timers and promises never pass through render, so React never routes them here), and the theme comes from the `data-theme` the app already wrote on the document element, falling back to the OS preference for the one case that has neither — a crash on the very first render, where no effect has run and the store has not finished rehydrating. |
 | App | Version / build stamp | ✅ | About shows `v… · build N · sha · time` from `window.__ESTORIA_BUILD__`; `npm run deploy` verifies the commit is live (Sessions 41–42). |
+
+### Chapter roles (Prologue, Interlude, Coda, Epilogue)
+
+An optional `Chapter.role`: `prologue`, `interlude`, `coda` or `epilogue`. Absent
+means an ordinary chapter. A value this build doesn't know is kept in the file
+and shown as a chapter. Books and series only: anthologies and single pieces
+ignore roles but keep them. All the rules are in `lib/chapterRoles.ts`.
+
+- **Numbering.** `num` stays plain position. The shown number skips role
+  chapters, and a role chapter shows its name instead: badges ("PROLOGUE"),
+  lists, Characters and World ("Prologue" where "Ch 3" would be), pinned
+  references, Page setup, exports and Compare & merge. "N chapters" counts
+  numbered chapters only. Delete and join confirmations count everything.
+- **Placement.** The *opening* is the unbroken run of Prologues at the start, the
+  *closing* the unbroken run of Codas and Epilogues at the end, the *body*
+  everything between. Only an action by the writer moves a chapter: load, sync,
+  pull, merge, map import and version switch never reorder.
+- **Adding.** The arrow beside **+ New chapter** (in More when the button has
+  folded away) offers Chapter and the four. A Prologue goes after the opening, an
+  Epilogue last, a Coda before a closing Epilogue; an Interlude or a Chapter goes
+  after the last chapter but before the closing. A new one is titled with its
+  role, and a blank title is restored to it (both apps turn a blank title into
+  "Chapter N"). Turning it back to Chapter clears a title the app filled in
+  from a label, but only until a reload or project switch (remembered in memory,
+  never saved, `lib/filledTitles.ts`). A typed title is never cleared.
+- **Changing the label.** The number badge in the chapter's window is a menu.
+  Prologue goes to the end of the opening (stays if already in or right after
+  it), Epilogue to the very end, Coda to the end before a closing Epilogue.
+  Interlude and Chapter stay put, unless they were in the opening or closing,
+  which they leave for the nearest spot in the body. A choice that would move
+  says so in the menu and asks first; label, order and board arrangement then
+  change in one step. A Prologue outside the opening also offers **Move to the
+  start**, a Coda or Epilogue outside the closing **Move to the end**.
+- **Rearranging.** Chapters and Interludes stay in the body: dropped on the
+  opening they become first in it, dropped on the closing or End of book last in
+  it. On a board with a label, a drop that would change nothing puts the card
+  back without asking. Such a card
+  or End of book never lights up as a target (End of book is not drawn), and a
+  refused drop says why in one line at the foot of the board for a few seconds. A Prologue, Coda or Epilogue goes exactly where dropped, and so does a
+  selection holding one. The role travels with the card. With any role on the
+  board, the confirmation also says what happens to the numbers. Links and
+  auto-arrange are unaffected.
+- **Templates.** Insert adds before a closing Coda or Epilogue. Replace keeps
+  the four (Prologues, then the new chapters, then Interludes, Codas,
+  Epilogues), and **asks first** whenever it would remove a chapter, in any book.
+- **Export.** `.docx`, `.md` and `.txt` head them "Prologue. Title", or
+  "Prologue" when the title is just the role. A title that already starts with
+  the role ("Prologue: Before") is printed alone. The markdown map writes
+  `### Prologue. Title` with no number, and import reads the role back from an
+  unnumbered heading only, with a period, colon or dash (`### 1. Prologue` stays
+  a chapter).
+- **Map order.** The map follows the board: a new `## Act` heading starts each
+  time the act changes, so an act can appear twice.
+- **Compare & merge.** In a book, a chapter only the file has goes after the one
+  it follows there, the file's order is used when every shared chapter carries
+  its place, and a board that took any chapter is renumbered. The raw `num` row
+  reads "position".
+- **Tests.** `lib/chapterRoles.test.ts`.
 
 ---
 

@@ -1,3 +1,4 @@
+import { labelOf } from "@/lib/chapterRoles";
 import { useMemo } from "react";
 import { useStore } from "@/store/useStore";
 import { Scrim, stop, CloseButton } from "@/components/ui/Overlay";
@@ -54,7 +55,7 @@ export function PageSetupModal() {
   const numHint =
     setup.numbering === "book"
       ? open && doc.form !== "piece"
-        ? `Numbers run on through the book. ${noun === "piece" ? "This piece" : `Chapter ${open.num}`} starts on p. ${pagesBefore(doc, book, open.id) + 1}.`
+        ? `Numbers run on through the book. ${noun === "piece" ? "This piece" : labelOf(doc, doc.chapters, open).long} starts on p. ${pagesBefore(doc, book, open.id) + 1}.`
         : "Numbers run on through the book."
       : p.group === "ms"
         ? `Each ${noun} starts at p. 1 here. The .docx numbers straight through, as manuscripts do.`

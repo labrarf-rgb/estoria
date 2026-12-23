@@ -1,3 +1,4 @@
+import { numberedCount } from "@/lib/chapterRoles";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore, selectLayoutBooks } from "@/store/useStore";
 import { readImageForStorage } from "@/lib/files";
@@ -339,8 +340,8 @@ export function SeriesMap() {
 
   const chapterCount = (bookId: string) =>
     bookId === doc.activeBookId
-      ? doc.chapters.length
-      : doc.bookData[bookId]?.chapters.length ?? 0;
+      ? numberedCount(doc, doc.chapters)
+      : numberedCount(doc, doc.bookData[bookId]?.chapters ?? []);
   const wordCount = (bookId: string) => {
     const chs = bookId === doc.activeBookId ? doc.chapters : doc.bookData[bookId]?.chapters ?? [];
     return chs.reduce((a, c) => a + c.words, 0);

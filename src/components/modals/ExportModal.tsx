@@ -1,3 +1,4 @@
+import { numberedCount } from "@/lib/chapterRoles";
 import { useEffect, useState } from "react";
 import { useStore } from "@/store/useStore";
 import { Scrim, stop, CloseButton } from "@/components/ui/Overlay";
@@ -195,7 +196,7 @@ export function ExportModal() {
                 {doc.chapters.reduce((a, c) => a + c.words, 0).toLocaleString()} words ·{" "}
                 {isPiece(doc)
                   ? countParts(doc, doc.chapters[0]?.scenes.length ?? 0)
-                  : `${doc.chapters.length} ${doc.form === "anthology" ? "pieces" : "chapters"}`}
+                  : `${numberedCount(doc, doc.chapters)} ${doc.form === "anthology" ? "pieces" : "chapters"}`}
               </span>
             </>
           ) : (
@@ -239,10 +240,10 @@ export function ExportModal() {
                 {proseWords.toLocaleString()} words
                 {isPiece(doc)
                   ? ""
-                  : ` · ${written.length} of ${doc.chapters.length} ${
+                  : ` · ${numberedCount(doc, written)} of ${numberedCount(doc, doc.chapters)} ${
                       doc.form === "anthology"
                         ? doc.chapters.length === 1 ? "piece" : "pieces"
-                        : doc.chapters.length === 1 ? "chapter" : "chapters"
+                        : numberedCount(doc, doc.chapters) === 1 ? "chapter" : "chapters"
                     } written`}
               </span>
             </>
