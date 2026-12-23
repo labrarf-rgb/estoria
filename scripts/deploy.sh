@@ -53,6 +53,33 @@ with_script_assets() {
   } | grep -v '^$' | sort -u || true
 }
 
+# Publishing pushes the whole portfolio repo, so check what would go with it: it must be on main,
+# estoria/ must hold no symlink (rsync would delete or overwrite wherever it points), and any unpushed
+# commit must be an earlier Deploy Estoria that touched only estoria/ (a push that failed).
+check_portfolio() {
+  local ahead c subject parents others
+  if [ "$(git -C "$PORTFOLIO_DIR" branch --show-current)" != "main" ]; then
+    echo "✗ The portfolio repo is not on main. Switch $PORTFOLIO_DIR to main first."
+    return 1
+  fi
+  if [ -n "$(find "$PORTFOLIO_DIR/estoria" -type l 2>/dev/null)" ]; then
+    echo "✗ $PORTFOLIO_DIR/estoria is or holds a symlink. Replace it with real files."
+    return 1
+  fi
+  ahead="$(git -C "$PORTFOLIO_DIR" rev-list '@{u}..HEAD')" || return 1
+  for c in $ahead; do
+    subject="$(git -C "$PORTFOLIO_DIR" log -1 --format=%s "$c")" || return 1
+    parents="$(git -C "$PORTFOLIO_DIR" log -1 --format=%p "$c")" || return 1
+    others="$(git -C "$PORTFOLIO_DIR" diff-tree -r --no-commit-id --name-only "$c" -- . ':(exclude)estoria/')" || return 1
+    if [[ "$subject" != "Deploy Estoria "* || "$parents" == *" "* || -n "$others" ]]; then
+      echo "✗ The portfolio repo has unpushed commits that this deploy would publish:"
+      git -C "$PORTFOLIO_DIR" log --oneline '@{u}..HEAD'
+      echo "  Push or remove them first."
+      return 1
+    fi
+  done
+}
+
 cd "$WEBAPP_DIR"
 
 # 1. Only ever deploy committed code, so the deployed SHA is meaningful.
@@ -78,16 +105,17 @@ trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT
 #     rejected for being behind.
 cd "$PORTFOLIO_DIR"
 git fetch -q
+check_portfolio || exit 1
 if ! git merge --ff-only -q '@{u}' 2>/dev/null; then
   echo "✗ The portfolio repo has diverged from its remote. Reconcile $PORTFOLIO_DIR first."
   exit 1
 fi
-LAST_DEPLOY="$(git log -1 --format=%ct --grep='^Deploy Estoria' 2>/dev/null || true)"
+LAST_DEPLOY="$(git log -1 --format=%ct --grep='^Deploy Estoria' '@{u}' 2>/dev/null || true)"
 if [ -n "$LAST_DEPLOY" ] && [ "${FORCE:-0}" != "1" ]; then
   AGE=$(( $(date +%s) - LAST_DEPLOY ))
   if [ "$AGE" -lt $(( SETTLE_MIN * 60 )) ]; then
     WAIT=$(( (SETTLE_MIN * 60 - AGE + 59) / 60 ))
-    echo "✗ The last deploy went out $(( AGE / 60 ))m$(( AGE % 60 ))s ago: $(git log -1 --format=%s --grep='^Deploy Estoria')."
+    echo "✗ The last deploy went out $(( AGE / 60 ))m$(( AGE % 60 ))s ago: $(git log -1 --format=%s --grep='^Deploy Estoria' '@{u}')."
     echo "  Wait about ${WAIT}m for its cache window to close, or run with FORCE=1."
     exit 1
   fi
@@ -99,6 +127,9 @@ echo "→ Deploying commit $EXPECTED"
 
 # 3. Build — vite stamps $EXPECTED into the bundle and writes dist/version.json.
 npm run build
+
+# The build takes a while, so look again before writing into the portfolio.
+check_portfolio || exit 1
 
 # 4. Publish. Everything but assets/ mirrors dist/ exactly; assets/ only gains,
 #    then is pruned to what this build and the last KEEP_DEPLOYS builds name.
@@ -121,12 +152,19 @@ for f in "$DEST"/assets/*; do
   grep -qxF "$(basename "$f")" <<<"$KEEP" || rm -f "$f"
 done
 
+check_portfolio || {
+  echo "  Nothing committed or pushed, but $PORTFOLIO_DIR/estoria now holds the new build."
+  exit 1
+}
 if [ -n "$(git status --porcelain estoria/)" ]; then
   git add estoria/
-  git commit -m "Deploy Estoria $EXPECTED"
+  git commit -m "Deploy Estoria $EXPECTED" -- estoria/
+fi
+# Push whatever is waiting: this deploy, or an earlier one whose push failed.
+if [ -n "$(git rev-list '@{u}..HEAD')" ]; then
   git push
 else
-  echo "→ Portfolio already in sync (nothing to commit)"
+  echo "→ Portfolio already in sync (nothing to push)"
 fi
 
 # 5. Verify prod is actually serving this commit (GitHub Pages needs a moment),
