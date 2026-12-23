@@ -14,7 +14,6 @@ import {
   appendIndex,
   dropPlace,
   dropRefusal,
-  relabelHint,
   relabelQuestion,
   strayEnd,
   strayTarget,
@@ -426,14 +425,14 @@ describe("changing a label", () => {
     expect(reorderDetail(state().doc, chapters(), ["q"], "p", false, false)).toContain(
       "The second Prologue will move before the first Prologue."
     );
-    expect(relabelHint(state().doc, chapters(), "a", "coda")).toBe("moves before the Epilogues");
+    expect(relabelQuestion(state().doc, chapters(), "a", "coda")?.detail).toContain("move before the Epilogues.");
     load(makeDoc([["p", "prologue"], ["q", "prologue"], ["r", "prologue"], ["a"]]));
-    expect(relabelHint(state().doc, chapters(), "p", null)).toBe("moves after the Prologues");
+    expect(relabelQuestion(state().doc, chapters(), "p", null)?.detail).toContain("move after the Prologues.");
   });
 
   it("says which Epilogue when another is mid-book", () => {
     load(makeDoc([["a"], ["m", "epilogue"], ["b"], ["c"], ["e", "epilogue"]]));
-    expect(relabelHint(state().doc, chapters(), "b", "coda")).toBe("moves before the second Epilogue");
+    expect(relabelQuestion(state().doc, chapters(), "b", "coda")?.detail).toContain("move before the second Epilogue.");
     expect(dropRefusal(state().doc, chapters(), ["c"], "e", true)).toBe("Chapters stay before the second Epilogue.");
   });
 
@@ -484,22 +483,23 @@ describe("changing a label", () => {
 
   it("says where it will go, only when it would move", () => {
     load(makeDoc([["a"], ["b"], ["e", "epilogue"]]));
-    const hint = (id: string, role: ChapterRole | null) => relabelHint(state().doc, chapters(), id, role);
-    expect(hint("b", "prologue")).toBe("moves to the start");
-    expect(hint("a", "coda")).toBe("moves before the Epilogue");
-    expect(hint("a", "epilogue")).toBe("moves to the end");
-    expect(hint("a", "interlude")).toBeNull();
-    expect(hint("e", "epilogue")).toBeNull();
+    const where = (id: string, role: ChapterRole | null) =>
+      relabelQuestion(state().doc, chapters(), id, role)?.detail.match(/ and move (.*?)\./)?.[1] ?? null;
+    expect(where("b", "prologue")).toBe("to the start");
+    expect(where("a", "coda")).toBe("before the Epilogue");
+    expect(where("a", "epilogue")).toBe("to the end");
+    expect(where("a", "interlude")).toBeNull();
+    expect(where("e", "epilogue")).toBeNull();
     expect(relabelQuestion(state().doc, chapters(), "b", "prologue")).toEqual({
       message: "Make this a Prologue?",
       detail: '"b" will become a Prologue and move to the start. Chapter numbers update. The board will re-arrange to match.',
     });
     load(makeDoc([["p", "prologue"], ["a"], ["b"]]));
-    expect(hint("b", "prologue")).toBe("moves after the Prologue");
+    expect(where("b", "prologue")).toBe("after the Prologue");
     load(makeDoc([["p", "prologue"], ["q", "prologue"], ["a"], ["b"]]));
-    expect(hint("b", "prologue")).toBe("moves after the Prologues");
+    expect(where("b", "prologue")).toBe("after the Prologues");
     load(makeDoc([["p", "prologue"], ["q", "prologue"], ["a"]]));
-    expect(hint("p", null)).toBe("moves after the second Prologue");
+    expect(where("p", null)).toBe("after the second Prologue");
     load(makeDoc([["a"], ["k", "coda"], ["e", "epilogue", "Epilogue"]]));
     expect(relabelQuestion(state().doc, chapters(), "e", null)?.detail).toBe(
       "The Epilogue will become a chapter and move before the Coda. Chapter numbers update. The board will re-arrange to match."

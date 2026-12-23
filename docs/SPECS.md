@@ -599,8 +599,8 @@ ignore roles but keep them. All the rules are in `lib/chapterRoles.ts`.
   Prologue goes to the end of the opening (stays if already in or right after
   it), Epilogue to the very end, Coda to the end before a closing Epilogue.
   Interlude and Chapter stay put, unless they were in the opening or closing,
-  which they leave for the nearest spot in the body. A choice that would move
-  says so in the menu and asks first; label, order and board arrangement then
+  which they leave for the nearest spot in the body. The menus list only the
+  options, with no descriptions. A choice that would move asks first; label, order and board arrangement then
   change in one step. A Prologue outside the opening also offers **Move to the
   start**, a Coda or Epilogue outside the closing **Move to the end**.
 - **Rearranging.** Chapters and Interludes stay in the body: dropped on the

@@ -1,4 +1,4 @@
-import { ADD_HINTS, CHAPTER_ROLES, ROLE_NAMES, numberedCount, usesRoles } from "@/lib/chapterRoles";
+import { CHAPTER_ROLES, ROLE_NAMES, numberedCount, usesRoles } from "@/lib/chapterRoles";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useStore } from "@/store/useStore";
 import { countWords, shortCount } from "@/lib/manuscript";
@@ -443,7 +443,7 @@ export function Toolbar() {
           ▾
         </button>
         {ref && (
-          <Popover anchorRef={ref} open={roleMenu} onClose={() => setRoleMenu(false)} width={240} label="Add" navigable>
+          <Popover anchorRef={ref} open={roleMenu} onClose={() => setRoleMenu(false)} width={150} label="Add" navigable>
             {[null, ...CHAPTER_ROLES].map((role) => (
               <button
                 key={role ?? "chapter"}
@@ -454,7 +454,6 @@ export function Toolbar() {
                 className="rounded-lg px-[11px] py-[7px] text-left text-[12.5px] font-medium text-ink hover:bg-chip focus-visible:bg-chip"
               >
                 {role ? ROLE_NAMES[role] : "Chapter"}
-                <span className="block text-[11px] font-normal leading-[1.4] text-soft">{ADD_HINTS[role ?? "chapter"]}</span>
               </button>
             ))}
           </Popover>

@@ -6,7 +6,6 @@ import {
   CHAPTER_ROLES,
   ROLE_NAMES,
   labelOf,
-  relabelHint,
   relabelQuestion,
   reorderDetail,
   roleOf,
@@ -31,8 +30,8 @@ export function keepRoleTitle(chId: string): void {
 
 /**
  * The number badge in a chapter's header, and the menu behind it: Chapter,
- * Prologue, Interlude, Coda, Epilogue. A choice that moves the chapter says so
- * and asks first. A Prologue, Coda or Epilogue left out of place also offers to
+ * Prologue, Interlude, Coda, Epilogue. A choice that moves the chapter asks
+ * first. A Prologue, Coda or Epilogue left out of place also offers to
  * move there. A plain badge where roles don't apply or nothing can be edited.
  */
 export function RoleBadge({ ch }: { ch: Chapter }) {
@@ -100,23 +99,19 @@ export function RoleBadge({ ch }: { ch: Chapter }) {
         <ChapterBadge label={label} size="head" />
         <span className="text-[14px] leading-none text-soft">▾</span>
       </button>
-      <Popover anchorRef={anchor} open={open} onClose={() => setOpen(false)} width={200} label="What this is" navigable>
-        {options.map((role) => {
-          const hint = relabelHint(doc, doc.chapters, ch.id, role);
-          return (
-            <button
-              key={role ?? "chapter"}
-              onClick={() => pick(role)}
-              aria-pressed={current === role}
-              className={`rounded-lg px-[11px] py-[7px] text-left text-[12.5px] font-medium text-ink hover:bg-chip focus-visible:bg-chip ${
-                current === role ? "bg-chip" : ""
-              }`}
-            >
-              {role ? ROLE_NAMES[role] : "Chapter"}
-              {hint && <span className="block text-[10.5px] font-normal text-faint">{hint}</span>}
-            </button>
-          );
-        })}
+      <Popover anchorRef={anchor} open={open} onClose={() => setOpen(false)} width={160} label="What this is" navigable>
+        {options.map((role) => (
+          <button
+            key={role ?? "chapter"}
+            onClick={() => pick(role)}
+            aria-pressed={current === role}
+            className={`rounded-lg px-[11px] py-[7px] text-left text-[12.5px] font-medium text-ink hover:bg-chip focus-visible:bg-chip ${
+              current === role ? "bg-chip" : ""
+            }`}
+          >
+            {role ? ROLE_NAMES[role] : "Chapter"}
+          </button>
+        ))}
         {stray && (
           <>
             <div className="mx-[6px] my-1 h-px bg-rule" />

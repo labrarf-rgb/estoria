@@ -23,15 +23,6 @@ export const ROLE_NAMES: Record<ChapterRole, string> = {
   epilogue: "Epilogue",
 };
 
-/** Where each one lands, under its name in the add menu. */
-export const ADD_HINTS: Record<ChapterRole | "chapter", string> = {
-  chapter: "After the last chapter, before a Coda or Epilogue",
-  prologue: "At the start, after other Prologues",
-  interlude: "After the last chapter, then drag it into place",
-  coda: "At the end, before an Epilogue",
-  epilogue: "At the end",
-};
-
 type Form = Pick<StoryDoc, "form">;
 
 /** Books (standalone or in a series) use roles; anthologies and pieces don't. */
@@ -306,14 +297,6 @@ function destination(
     return roleOf(next[to + 1] ?? {}) === "epilogue" ? before() : "to the end";
   // Out of the opening it goes later; out of the closing, earlier.
   return to > from ? after() : before();
-}
-
-/** The badge menu's note under a choice that would move the chapter. */
-export function relabelHint(doc: Form, chapters: readonly Chapter[], id: string, role: ChapterRole | null): string | null {
-  const current = chapters.find((c) => c.id === id);
-  if (!current || roleOf(current) === role) return null;
-  const { chapters: next, moved, from, to } = relabel(doc, chapters, id, role);
-  return moved ? `moves ${destination(chapters, next, to, from, role)}` : null;
 }
 
 /** The confirmation for a relabel that moves the chapter; null when it stays. */
