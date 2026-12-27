@@ -1,5 +1,5 @@
 import { CHAPTER_ROLES, ROLE_NAMES, numberedCount, usesRoles } from "@/lib/chapterRoles";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { useStore } from "@/store/useStore";
 import { countWords, shortCount } from "@/lib/manuscript";
 import { Popover } from "@/components/ui/Popover";
@@ -9,9 +9,10 @@ import { activeTarget, driveAvailableHere } from "@/lib/syncTarget";
 import { driveAuth } from "@/lib/driveAuth";
 import { openDriveChooser } from "@/lib/driveSession";
 import { useOfferInstall } from "@/lib/install";
-import { canCollapse, countParts, formLabel, isPiece } from "@/lib/piece";
-import { takesStoryTemplates } from "@/lib/shortStoryTemplates";
-import { canMakeAnthology, isAnthology } from "@/lib/anthology";
+import { countParts, formLabel, isPiece } from "@/lib/piece";
+import { isAnthology } from "@/lib/anthology";
+import { fileMenuRows, type FileGroupId, type FileItemId } from "@/lib/fileMenu";
+import { flushSync } from "react-dom";
 import { FULL, fitToolbar, sameFit, type Fit, type FoldKey } from "@/lib/toolbarFit";
 import { useReadOnly } from "@/lib/useReadOnly";
 import { TEMP_ARRANGE_COPY, tempLayoutShown } from "@/lib/tempArrange";
@@ -84,6 +85,10 @@ export function Toolbar() {
   const [moreLevel, setMoreLevel] = useState<MoreLevel>("top");
   // The page you just stepped back out of, so focus lands on its row again.
   const [moreFrom, setMoreFrom] = useState<MoreLevel>("top");
+  // The File submenu that is open. One at a time, shared by File and More.
+  const [fileGroup, setFileGroup] = useState<FileGroupId | null>(null);
+  // Closed again each time the menu opens, however it was closed.
+  useEffect(() => setFileGroup(null), [newMenu, moreOpen, moreLevel]);
   const versionBtnRef = useRef<HTMLButtonElement>(null);
   const fileBtnRef = useRef<HTMLButtonElement>(null);
   const settingsBtnRef = useRef<HTMLButtonElement>(null);
@@ -605,92 +610,119 @@ export function Toolbar() {
 
   /* ---- Menu contents, shared by each menu's own button and by More. ---- */
 
+  const groupHeader = (id: FileGroupId) => document.querySelector<HTMLElement>(`[data-group="${id}"]`);
+  const closeFileGroup = () => {
+    if (!fileGroup) return;
+    groupHeader(fileGroup)?.focus();
+    setFileGroup(null);
+  };
+  /** → on a submenu's row opens it and moves in; ← steps back out. */
+  const fileKeys = (e: KeyboardEvent) => {
+    const id = (e.target as HTMLElement).dataset.group as FileGroupId | undefined;
+    if (e.key === "ArrowRight" && id) {
+      e.preventDefault();
+      flushSync(() => setFileGroup(id));
+      groupHeader(id)?.nextElementSibling?.querySelector<HTMLElement>("button")?.focus();
+    } else if (e.key === "ArrowLeft" && fileGroup) {
+      e.preventDefault();
+      closeFileGroup();
+    }
+  };
+
   /** Your work only; the app itself lives under Settings. Groups: projects and
       their shape; files in and out, and backups; author details, on their own
-      because they change least often. Android-only entries (Sync settings,
+      because they change least often. Which rows a project gets, and which sit
+      in a submenu, is `lib/fileMenu.ts`. Android-only entries (Sync settings,
       Books/Series, Versions) are simply absent here. `done` closes whichever
       menu is showing these. */
   const fileItems = (done: () => void) => {
-    const go = (fn: () => void) => () => {
-      fn();
-      done();
+    const panel = (key: Parameters<typeof setPanel>[0]) => () => setPanel(key, true);
+    // Changes of form each open a dialog that says what happens, and each saves
+    // a copy first.
+    const items: Record<FileItemId, { title: string; sub: string; run: () => void }> = {
+      open: { title: "Open project", sub: "Switch between your projects", run: panel("showProjects") },
+      new: { title: "New project", sub: "A single piece, a book, or a series", run: panel("showNewBook") },
+      expand: {
+        title: "Expand into a book",
+        sub: "This becomes Chapter 1. A copy is saved first.",
+        run: () => setFormDialog("expand"),
+      },
+      collapse: {
+        title: "Turn into single piece",
+        sub: "Join the chapters into one piece. A copy is saved first.",
+        run: () => setFormDialog("collapse"),
+      },
+      anthology: {
+        title: "Make this an anthology",
+        sub: "Each chapter becomes a piece. Nothing is joined. A copy is saved first.",
+        run: () => setFormDialog("anthology"),
+      },
+      book: {
+        title: "Make this a book",
+        sub: "The pieces become numbered chapters. A copy is saved first.",
+        run: () => setFormDialog("book"),
+      },
+      series: {
+        title: "Make this a series",
+        sub: "This becomes Book One. A copy is saved first.",
+        run: () => setFormDialog("series"),
+      },
+      template: {
+        title: "Use a template",
+        sub: piece ? "Three-act, Story Circle, Kishotenketsu..." : "Three-act, Hero's Journey, Save the Cat...",
+        run: panel("showTemplates"),
+      },
+      import: { title: "Import markdown", sub: "Bring an existing draft via AI", run: panel("showImport") },
+      save: { title: "Save to file", sub: "Markdown vault or project file", run: panel("showExport") },
+      backups: {
+        title: "Backups & conflict copies",
+        sub: "Restore a copy from your Estoria folder",
+        run: panel("showBackups"),
+      },
+      pace: { title: "Pace", sub: "Your writing pace against your goals", run: panel("showPace") },
+      author: { title: "Author details", sub: "Byline and contact for the title page", run: panel("showAuthor") },
+    };
+    const row = (id: FileItemId) => (
+      <MenuItem
+        key={id}
+        title={items[id].title}
+        sub={items[id].sub}
+        onClick={() => {
+          items[id].run();
+          done();
+        }}
+      />
+    );
+    // Backups need folder access (File System Access API) or Google Drive, like the footer Sync.
+    const backups = isBackupPickerSupported() || activeTarget() === "drive";
+    const groups: Record<FileGroupId, { title: string; sub: string }> = {
+      form: { title: "Change form", sub: "Single piece, anthology or series" },
+      files: {
+        title: "Import and save",
+        sub: backups ? "Import, save to file, restore copies" : "Import markdown, save to file",
+      },
     };
     return (
-      <>
-        <MenuItem title="Open project" sub="Switch between your projects" onClick={go(() => setPanel("showProjects", true))} />
-        <MenuItem
-          title="New project"
-          sub="A single piece, a book, or a series"
-          onClick={go(() => setPanel("showNewBook", true))}
-        />
-        {/* Changes of form. Each opens a dialog that says what happens, and
-            each saves a copy first. */}
-        {piece && (
-          <MenuItem
-            title="Expand into a book"
-            sub="This becomes Chapter 1. A copy is saved first."
-            onClick={go(() => setFormDialog("expand"))}
-          />
+      <div className="flex flex-col gap-[2px]" onKeyDown={fileKeys}>
+        {fileMenuRows(doc, { onSeriesMap, backups }).map((r, i) =>
+          r.kind === "sep" ? (
+            <div key={`sep-${i}`} className="mx-[6px] my-1 h-px bg-rule" />
+          ) : r.kind === "item" ? (
+            row(r.id)
+          ) : (
+            <MenuGroup
+              key={r.id}
+              id={r.id}
+              title={groups[r.id].title}
+              sub={groups[r.id].sub}
+              open={fileGroup === r.id}
+              onToggle={() => setFileGroup(fileGroup === r.id ? null : r.id)}
+            >
+              {r.items.map(row)}
+            </MenuGroup>
+          )
         )}
-        {canCollapse(doc) && (
-          <MenuItem
-            title="Turn into single piece"
-            sub="Join the chapters into one piece. A copy is saved first."
-            onClick={go(() => setFormDialog("collapse"))}
-          />
-        )}
-        {canMakeAnthology(doc) && (
-          <MenuItem
-            title="Make this an anthology"
-            sub="Each chapter becomes a piece. Nothing is joined. A copy is saved first."
-            onClick={go(() => setFormDialog("anthology"))}
-          />
-        )}
-        {anth && (
-          <MenuItem
-            title="Make this a book"
-            sub="The pieces become numbered chapters. A copy is saved first."
-            onClick={go(() => setFormDialog("book"))}
-          />
-        )}
-        {!doc.form && !doc.seriesMode && (
-          <MenuItem
-            title="Make this a series"
-            sub="This becomes Book One. A copy is saved first."
-            onClick={go(() => setFormDialog("series"))}
-          />
-        )}
-        {((!noBoard && !onSeriesMap) || takesStoryTemplates(doc)) && (
-          <MenuItem
-            title="Use a template"
-            sub={
-              piece
-                ? "Three-act, Story Circle, Kishotenketsu..."
-                : "Three-act, Hero's Journey, Save the Cat..."
-            }
-            onClick={go(() => setPanel("showTemplates", true))}
-          />
-        )}
-        <div className="mx-[6px] my-1 h-px bg-rule" />
-        <MenuItem title="Import markdown" sub="Bring an existing draft via AI" onClick={go(() => setPanel("showImport", true))} />
-        <MenuItem title="Save to file" sub="Markdown vault or project file" onClick={go(() => setPanel("showExport", true))} />
-        {/* Needs folder access (File System Access API) or Google Drive, like the footer Sync. */}
-        {(isBackupPickerSupported() || activeTarget() === "drive") && (
-          <MenuItem
-            title="Backups & conflict copies"
-            sub="Restore a copy from your Estoria folder"
-            onClick={go(() => setPanel("showBackups", true))}
-          />
-        )}
-        <div className="mx-[6px] my-1 h-px bg-rule" />
-        <MenuItem title="Pace" sub="Your writing pace against your goals" onClick={go(() => setPanel("showPace", true))} />
-        <div className="mx-[6px] my-1 h-px bg-rule" />
-        <MenuItem
-          title="Author details"
-          sub="Byline and contact for the title page"
-          onClick={go(() => setPanel("showAuthor", true))}
-        />
-      </>
+      </div>
     );
   };
 
@@ -1021,7 +1053,9 @@ export function Toolbar() {
               width={260}
               navigable
               focusKey={moreLevel}
-              onEscape={moreLevel === "top" ? undefined : moreBack}
+              onEscape={
+                moreLevel === "file" && fileGroup ? closeFileGroup : moreLevel === "top" ? undefined : moreBack
+              }
             >
               {moreLevel === "top" ? (
                 moreTop()
@@ -1048,7 +1082,16 @@ export function Toolbar() {
         {!folds("file") && (
           <div className="shrink-0">
             {fileBtn(fileBtnRef)}
-            <Popover anchorRef={fileBtnRef} open={newMenu} onClose={closeNewMenu} align="right" width={244}>
+            <Popover
+              anchorRef={fileBtnRef}
+              open={newMenu}
+              onClose={closeNewMenu}
+              align="right"
+              width={244}
+              label="File"
+              navigable
+              onEscape={fileGroup ? closeFileGroup : undefined}
+            >
               {fileItems(closeNewMenu)}
             </Popover>
           </div>
@@ -1246,6 +1289,49 @@ function MenuItem({ title, sub, onClick }: { title: string; sub?: string; onClic
       <span className="text-[12.5px] font-semibold text-ink">{title}</span>
       {sub && <span className="text-[11px] font-normal text-soft">{sub}</span>}
     </button>
+  );
+}
+
+/** A menu row that opens its items in place, below itself. */
+function MenuGroup({
+  id,
+  title,
+  sub,
+  open,
+  onToggle,
+  children,
+}: {
+  id: FileGroupId;
+  title: string;
+  sub: string;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <>
+      <button
+        onClick={onToggle}
+        aria-expanded={open}
+        data-group={id}
+        className={`flex items-center gap-[8px] rounded-lg px-[11px] py-[9px] text-left hover:bg-chip focus-visible:bg-chip ${
+          open ? "bg-chip" : ""
+        }`}
+      >
+        <span className="flex flex-1 flex-col gap-[2px]">
+          <span className="text-[12.5px] font-semibold text-ink">{title}</span>
+          <span className="text-[11px] font-normal text-soft">{sub}</span>
+        </span>
+        <span aria-hidden="true" className="text-[13px] text-soft">
+          {open ? "▴" : "▾"}
+        </span>
+      </button>
+      {open && (
+        <div role="group" aria-label={title} className="ml-[13px] flex flex-col gap-[2px] border-l border-line pl-[5px]">
+          {children}
+        </div>
+      )}
+    </>
   );
 }
 

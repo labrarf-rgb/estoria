@@ -8,7 +8,7 @@ import { openDriveChooser } from "@/lib/driveSession";
 import { activeTarget, driveAvailableHere } from "@/lib/syncTarget";
 
 /**
- * File → "Backups & conflict copies" (mirrors the Android app's menu item):
+ * File → Import and save → "Backups & conflict copies" (mirrors the Android app's menu item):
  * the current project's files in the Estoria folder with undoable Restore.
  * Same list as the footer folder-icon popover (SyncFileList); this surface
  * stays open across restores and shows its result inline.

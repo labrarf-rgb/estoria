@@ -7,8 +7,8 @@ import { SyncFileList } from "@/components/SyncFileList";
  * Footer folder-icon popover: this project's files in the Estoria folder (on
  * this computer or in Google Drive) —
  * the live sync file, rotating backups, conflict copies — each restorable
- * (see SyncFileList). The same list is reachable from File →
- * "Backups & conflict copies" (BackupsModal).
+ * (see SyncFileList). The same list is reachable from File → Import and save
+ * → "Backups & conflict copies" (BackupsModal).
  */
 export function SyncHistoryPopover({
   open,
