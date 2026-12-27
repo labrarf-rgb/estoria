@@ -7206,3 +7206,19 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
   text removed). SPECS.md updated.
 - **Verified:** `npm test` 685, typecheck and build clean; both menus checked in
   light and dark.
+
+### 2026-12-27 — File menu submenus (b98e0e0)
+
+- **What:** File has two submenus that open in place, in File and inside More:
+  **Change form** (Turn into single piece, Make this an anthology, Make this a
+  series) and **Import and save** (Import markdown, Save to file, Backups &
+  conflict copies). A submenu needs two or more items, so only a standalone
+  book gets Change form; a single piece's Expand into a book and an anthology's
+  Make this a book are their own rows. File now works from the keyboard.
+- **Code:** `src/lib/fileMenu.ts` (rows and conditions, with tests), `Toolbar.tsx`.
+  SPECS.md updated.
+- **Verified:** `npm test` 690, typecheck and build clean; clicked through all
+  four project types. Not tried: real touch, a screen reader, a real backup
+  folder or Google Drive.
+- **Also shipped:** 26b8ec9, the deploy script publishes only this app's own
+  changes.
