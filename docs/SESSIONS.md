@@ -7261,3 +7261,9 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
 - Ray didn't like "My place". The paragraph menu now says **Left off here** (and *Remove "Left off here"*), to match
   the File menu's "Mark where you left off"; the footer tooltip says "Go to where I left off". Wording only: the saved
   marks are unchanged.
+
+### 2026-12-27 — "Stopped here" everywhere
+
+- Ray preferred the wording the cards and footer already used. The paragraph menu now says **Stopped here** (was "Left
+  off here"), the footer tooltip "Go to where I stopped", and the line under File → Proofread "Mark where you stopped".
+  Wording only: the saved marks are unchanged.

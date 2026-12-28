@@ -40,7 +40,7 @@ export function FooterMarks() {
   return (
     <span className="flex min-w-0 items-center gap-[6px] sm:shrink-0">
       {marks.place && (
-        <button className={`${button} sm:max-w-[240px]`} onClick={() => openProofMark(marks.place!.anchor)} title="Go to where I left off">
+        <button className={`${button} sm:max-w-[240px]`} onClick={() => openProofMark(marks.place!.anchor)} title="Go to where I stopped">
           <span className="truncate">Stopped in {short(byId.get(marks.place.anchor.ch)!)}</span>
         </button>
       )}
