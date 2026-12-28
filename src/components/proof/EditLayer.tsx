@@ -20,7 +20,7 @@ import { markLabel, MarkIcons, MarkMenu } from "./MarkButton";
  * scroll by one transform. Re-measured off the keystroke path (150ms after
  * typing stops), on resize (the rail folding, the window), and once the fonts
  * have loaded. A drift check compares the mirror's height with the textarea's
- * and measures again on the next frame if they disagree.
+ * and measures again, once, on the next frame if they disagree.
  * (docs/pagecount/mockup/NOTES.md, "Inline markers over a textarea".)
  */
 
@@ -123,8 +123,11 @@ export function EditLayer({
     }
   };
 
-  const measure = useRef<() => void>(() => {});
-  measure.current = () => {
+  // The one repeat a drift check may have waiting. Every measure replaces it.
+  const again = useRef(0);
+  const measure = useRef<(repeat?: boolean) => void>(() => {});
+  measure.current = (repeat = false) => {
+    cancelAnimationFrame(again.current);
     const ta = taRef.current;
     const mirror = mirrorRef.current;
     if (!ta || !mirror) return;
@@ -172,9 +175,16 @@ export function EditLayer({
     });
     shift(ta);
     // Drift: if the mirror's height disagrees with the textarea's, something
-    // (a font arriving, a scrollbar appearing) moved; measure once more.
-    if (Math.abs(mirror.scrollHeight - ta.scrollHeight) > 2 && ta.scrollHeight > ta.clientHeight) {
-      requestAnimationFrame(() => measure.current());
+    // (a font arriving, a scrollbar appearing) moved; measure once more. Once
+    // only: a difference that stays would otherwise be measured every frame.
+    // The two round each line's height apart by up to 1/64px, which adds up.
+    const rounding = lh > 0 ? ta.scrollHeight / lh / 64 : 0;
+    if (
+      !repeat &&
+      Math.abs(mirror.scrollHeight - ta.scrollHeight) > 2 + rounding &&
+      ta.scrollHeight > ta.clientHeight
+    ) {
+      again.current = requestAnimationFrame(() => measure.current(true));
     }
     mirror.replaceChildren();
   };
@@ -206,6 +216,7 @@ export function EditLayer({
     document.fonts?.ready.then(() => live && measure.current());
     return () => {
       live = false;
+      cancelAnimationFrame(again.current);
       ta.removeEventListener("scroll", onScroll);
       ro.disconnect();
     };
