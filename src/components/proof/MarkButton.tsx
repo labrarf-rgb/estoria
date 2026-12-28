@@ -1,6 +1,6 @@
 import { useEffect, useRef, type CSSProperties } from "react";
 
-/** The ribbon (my place) and the flag (come back to this), one drawing each. */
+/** The ribbon (left off here) and the flag (come back to this), one drawing each. */
 export function Ribbon({ className = "" }: { className?: string }) {
   return (
     <svg aria-hidden viewBox="0 0 13 19" className={`h-[19px] w-[13px] shrink-0 ${className}`}>
@@ -19,7 +19,7 @@ export function Flag({ className = "h-[16px] w-[13px]" }: { className?: string }
 }
 
 export function markLabel(place: boolean, flagged: boolean): string {
-  return `Bookmarks for this paragraph${place ? ", my place" : ""}${flagged ? ", come back to this" : ""}`;
+  return `Bookmarks for this paragraph${place ? ", left off here" : ""}${flagged ? ", come back to this" : ""}`;
 }
 
 /** What a margin button shows: the marks, or an empty ribbon on hover, focus and the caret's paragraph. */
@@ -87,7 +87,7 @@ export function MarkMenu({
     >
       <button className={item} onClick={() => onPick("place")}>
         <Ribbon className="fill-therefore stroke-therefore" />
-        {place ? "Remove my place" : "My place"}
+        {place ? 'Remove "Left off here"' : "Left off here"}
       </button>
       <button className={item} onClick={() => onPick("flag")}>
         <Flag />
