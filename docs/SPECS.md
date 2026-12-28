@@ -1707,14 +1707,15 @@ version (see "Version and build number" below). One version source, nothing
 extra to bump.
 
 **Version and build number (2026-10-11).** About shows `v<version> · build
-<n> · <sha>`, e.g. `v4 · build 5`. The version is a single number, a release
+<n> · <sha>`, e.g. `v5 · build 53`. The version is a single number, a release
 label set by hand only for a big milestone, when the user asks (3 manuscript
-writing, 4 Google Drive sync). package.json keeps it as `4.0.0` because npm
+writing, 4 Google Drive sync, 5 background scenes and everything since). package.json keeps it as `5.0.0` because npm
 requires that form; only the first number is ever changed, and only it is shown. The build number counts by itself and **starts again
 at 1 with each new version**: the commit that sets the version is build 1, and
 each commit after it adds one (`buildInVersion` in `vite.config.ts`: commits
 since the newest commit that changed that version line in package.json, plus
-one). Never bump the version per change. Deploys are verified by commit SHA
+one). **v5 is the exception:** it was named on 2026-12-27 but counts from the first
+release with background scenes (`a0938ff`, 2026-11-27), set in `COUNT_FROM` there. Never bump the version per change. Deploys are verified by commit SHA
 (`version.json`'s `commit`), so a repeated build number across versions is
 harmless. The Android app is separate: its `versionCode` must only ever go up,
 so it keeps the plain commit count.

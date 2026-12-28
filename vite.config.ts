@@ -11,8 +11,9 @@ import tailwindcss from "@tailwindcss/vite";
 // change you deploy gets a distinct, auto-derived number — nothing to bump by
 // hand. It starts again at 1 with each new version: the commit that set
 // package.json's `version` is build 1, and each commit after it adds one
-// (v4 · build 1 → 2 → 3 …). The version shown is package.json's major number
-// alone: npm needs "4.0.0" there, and only the first number is ever changed.
+// (v4 · build 1 → 2 → 3 …), unless COUNT_FROM names an earlier commit. The
+// version shown is package.json's major number alone: npm needs "5.0.0" there,
+// and only the first number is ever changed.
 // `commit` = short SHA ("-dev" when the tree is dirty, i.e. uncommitted work).
 //
 // It's injected into index.html rather than baked via `define`, and in dev the
@@ -41,10 +42,18 @@ interface BuildInfo {
   builtAt: string; // ISO timestamp
 }
 
-/** Build number within the current version: 1 at the commit that set it. */
+/**
+ * Versions named after the fact: the commit that counts as build 1. v5 was named
+ * on 2026-12-27 and starts at the first release with background scenes (2026-11-27).
+ */
+const COUNT_FROM: Record<string, string | undefined> = {
+  "5.0.0": "a0938ffa470d0c60015742a83aaa7d51da880cc7",
+};
+
+/** Build number within the current version: 1 at the commit that set it, or at COUNT_FROM's. */
 function buildInVersion(version: string): string {
-  // The newest commit that added or removed this exact version line.
-  const since = git(`log -1 --format=%H -S'"version": "${version}"' -- package.json`);
+  // Otherwise, the newest commit that added or removed this exact version line.
+  const since = COUNT_FROM[version] ?? git(`log -1 --format=%H -S'"version": "${version}"' -- package.json`);
   if (!since) return "1"; // the version is set but not committed yet
   const after = Number(git(`rev-list --count ${since}..HEAD`)) || 0;
   return String(after + 1);

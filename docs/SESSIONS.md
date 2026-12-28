@@ -7282,3 +7282,11 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
 - **Verified:** `npm test` 848, typecheck, build. Ray tested two tabs on localhost: different chapters, the same
   chapter, and Cmd+Z. Not tested: real Drive, Safari, Firefox, phones.
 - **After release:** reload every open tab. A tab on an older build is not protected and can still overwrite.
+
+### 2026-12-27 — Call it v5
+
+- Ray named v5: background scenes and everything since (page counts, Proofread, the new File menu, the two-tab fix).
+- Builds count from the first release with background scenes (`a0938ff`, 2026-11-27, then v4 build 115), so this
+  release is **v5 · build 53**, after v4 · build 166. `COUNT_FROM` in `vite.config.ts` holds that commit; the number
+  still goes up by itself. A version without an entry there starts at 1, as before.
+- Label only: projects, Sync and the schema are unchanged. Android keeps its own numbering.
