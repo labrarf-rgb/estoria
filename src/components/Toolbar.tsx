@@ -1314,7 +1314,7 @@ function ProofreadSwitch() {
     >
       <span className="flex flex-1 flex-col gap-[2px]">
         <span className="text-[12.5px] font-semibold text-ink">Proofread</span>
-        <span className="text-[11px] font-normal text-soft">Mark your place and what to come back to</span>
+        <span className="text-[11px] font-normal text-soft">Mark where you left off</span>
       </span>
       <span
         aria-hidden

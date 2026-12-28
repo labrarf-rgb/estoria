@@ -7249,3 +7249,9 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
   prose later. The ribbon still covers the end of a row of 6 or 7 circles on a
   Prologue, Interlude or Epilogue card.
 - **After release:** reload old tabs. An older build drops the marks when it saves.
+
+### 2026-12-27 — Proofread switch wording
+
+- **What:** the line under File → Proofread now reads "Mark where you left off".
+  The old text wrapped to two lines.
+- **Verified:** `npm test` 780, typecheck clean.
