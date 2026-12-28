@@ -102,13 +102,16 @@ export function readPad(): Record<string, string> {
   }
 }
 
-/** Drop only the keys that made it to IndexedDB — a later edit may be pending. */
-export function clearPad(keys: Iterable<string>): void {
+/**
+ * Drop only the entries that made it to IndexedDB **unchanged** — a later edit,
+ * or another tab's, may have padded newer text while this write was in flight.
+ */
+export function clearPad(landed: Map<string, string>): void {
   try {
     const pad = readPad();
     let touched = false;
-    for (const k of keys)
-      if (k in pad) {
+    for (const [k, v] of landed)
+      if (pad[k] === v) {
         delete pad[k];
         touched = true;
       }

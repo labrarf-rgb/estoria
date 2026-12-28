@@ -10,6 +10,7 @@ import {
   type Resolution,
   type SyncOutcome,
 } from "@/lib/sync";
+import { movedElsewhere, settle } from "@/store/persistence";
 
 /**
  * Sync, conflict and restore wait on a file while the writer carries on. These
@@ -83,7 +84,7 @@ export async function syncAndApply(
       if (res.recordsOnly) port.foldRecords(res.doc);
       else if (await stillAs(port, compared, now)) port.applyPulled(res.doc);
       else continue;
-      res.commit();
+      await res.commit();
     }
     return { kind: "done", res, compared };
   }
@@ -108,6 +109,7 @@ export async function resolveAndApply(
 > {
   const id = conflict.local.id;
   const switched = () => port.getDoc().id !== id;
+  if (movedElsewhere()) await settle();
   port.flush?.();
   if (switched()) return { kind: "switched" };
   if (typeof keep === "object" && !(await stillAs(port, conflict.local, port.getDoc())))
@@ -126,7 +128,7 @@ export async function resolveAndApply(
   if (!res.applied) port.foldRecords(res);
   else if (await stillAs(port, before, port.getDoc())) port.applyPulled(res.applied);
   else return { kind: switched() ? "switched" : "changed-after" };
-  res.commit();
+  await res.commit();
   return { kind: "done", res };
 }
 
@@ -136,6 +138,7 @@ export async function restoreAndApply(
   fileName: string
 ): Promise<Switched | StillChanging | { kind: "done"; backedUpAs: string }> {
   const id = port.getDoc().id;
+  if (movedElsewhere()) await settle();
   port.flush?.();
   let compared = port.getDoc();
   const res = await restoreFromFile(compared, fileName);

@@ -12,7 +12,7 @@ import { keepRecords, withoutRecords } from "@/lib/proofread";
 import type { PaceLog, ProofLog, Relationship } from "@/types";
 import { kindName, kindsOf } from "@/lib/relationships";
 import { inOrder, isAnthology } from "@/lib/anthology";
-import { normalizeDoc, SchemaTooNewError, slugify, stampModified } from "@/store/persistence";
+import { normalizeDoc, SchemaTooNewError, slugify, stampModified, saveNow, settle } from "@/store/persistence";
 import { countWords } from "@/lib/manuscript";
 import { DEFAULT_PRESET, PRESETS, pageSetupOf, presetById } from "@/lib/pages";
 import { AUTHOR_FIELDS, AUTHOR_LABELS, authorOf } from "@/lib/author";
@@ -195,6 +195,25 @@ function acrossTabs<T>(fn: () => Promise<T>): Promise<T> {
   return locks ? locks.request(SYNC_LOCK, fn) : fn();
 }
 
+/**
+ * Record a copy as agreed with the file, but only once this browser has saved
+ * it. Recorded first, a crash before the save brings back older text that looks
+ * like this device's edit, and the next push writes it over the file. A save
+ * that fails records nothing: the next Sync compares again.
+ */
+export async function record(...agreed: Parameters<typeof setLastSynced>): Promise<void> {
+  if (await saveNow()) setLastSynced(...agreed);
+}
+
+/**
+ * The same for a `commit`, which runs after its Sync has let go of the lock: an
+ * agreement recorded meanwhile is newer than this one and stays.
+ */
+async function recordIfStill(was: string | null | undefined, ...agreed: Parameters<typeof setLastSynced>): Promise<void> {
+  if (!(await saveNow())) return;
+  if (getLastSynced(agreed[0], agreed[1]) === was) setLastSynced(...agreed);
+}
+
 function locked<T>(fn: () => Promise<T>): Promise<T> {
   const run = async (): Promise<T> => {
     try {
@@ -243,7 +262,7 @@ export type SyncOutcome =
       fileName: string;
       doc: StoryDoc;
       backup: BackupReceipt;
-      commit: () => void;
+      commit: () => Promise<void>;
       /**
        * Only the Pace log and proofread marks differ. Fold those two in
        * (`mergePace`, `mergeProofread`) rather than loading `doc`, which would
@@ -283,6 +302,8 @@ export function syncProject(source: StoryDoc | (() => StoryDoc)): Promise<SyncOu
     const folder = await getSyncFolder({ requestPermission: true });
     if (!folder) return { kind: "no-folder" };
 
+    // Catch up with what other tabs saved, so this never writes over it.
+    if (typeof source === "function") await settle();
     // The project and what was last agreed about it, read in one step: a copy
     // loaded while this waited for its turn is then matched with its own record.
     const doc = typeof source === "function" ? source() : source;
@@ -303,14 +324,14 @@ export function syncProject(source: StoryDoc | (() => StoryDoc)): Promise<SyncOu
 
     if (!read) {
       await writeLiveDoc(folder, doc.id, fileName, doc);
-      setLastSynced(folder.target, doc.id, localHash, localBare);
+      await record(folder.target, doc.id, localHash, localBare);
       return { kind: "created", fileName, backup: await writeRotatingBackup(folder, doc) };
     }
 
     const remote = read.doc;
     const remoteHash = await fingerprint(remote);
     if (remoteHash === localHash) {
-      setLastSynced(folder.target, doc.id, localHash, localBare);
+      await record(folder.target, doc.id, localHash, localBare);
       return { kind: "in-sync", fileName, backup: await writeRotatingBackup(folder, doc) };
     }
 
@@ -319,10 +340,11 @@ export function syncProject(source: StoryDoc | (() => StoryDoc)): Promise<SyncOu
     if (localBare === lastBare) adoptLastSynced(folder.target, doc.id, localBare);
     if (remoteHash === last) {
       await writeLiveDoc(folder, doc.id, fileName, doc, read.rev);
-      setLastSynced(folder.target, doc.id, localHash, localBare);
+      await record(folder.target, doc.id, localHash, localBare);
       return { kind: "pushed", fileName, backup: await writeRotatingBackup(folder, doc) };
     }
     const pull = async (): Promise<SyncOutcome> => {
+      const remoteWas = getLastSynced(folder.target, remote.id);
       // The incoming copy is about to replace local state, so keep local state
       // first (H15b). It may not be in the file's history: a phone reading a
       // stale cached copy can write it back over newer work, and this pull
@@ -338,9 +360,9 @@ export function syncProject(source: StoryDoc | (() => StoryDoc)): Promise<SyncOu
         backup: await writeRotatingBackup(folder, remote),
         // Recorded under the incoming doc's id: once applied, that is the
         // project the next sync looks up.
-        commit: () => {
-          setLastSynced(folder.target, remote.id, remoteHash, remoteBare);
+        commit: async () => {
           if (remote.id !== doc.id) folder.moveProject?.(doc.id, remote.id);
+          await recordIfStill(remoteWas, folder.target, remote.id, remoteHash, remoteBare);
         },
       };
     };
@@ -357,9 +379,9 @@ export function syncProject(source: StoryDoc | (() => StoryDoc)): Promise<SyncOu
       if (mergedHash !== remoteHash) await writeLiveDoc(folder, doc.id, fileName, merged, read.rev);
       const backup = await writeRotatingBackup(folder, merged);
       const mergedBare = await bareFingerprint(merged);
-      const commit = () => setLastSynced(folder.target, merged.id, mergedHash, mergedBare);
+      const commit = () => recordIfStill(last, folder.target, merged.id, mergedHash, mergedBare);
       if (mergedHash !== localHash) return { kind: "pulled", fileName, doc: merged, backup, commit, recordsOnly: true };
-      commit();
+      await record(folder.target, merged.id, mergedHash, mergedBare);
       return { kind: "pushed", fileName, backup };
     }
 
@@ -400,7 +422,7 @@ export interface ResolveReceipt {
   proofread?: ProofLog;
   backup: BackupReceipt;
   /** Call once local state has the result: only then is it recorded as agreed. */
-  commit: () => void;
+  commit: () => Promise<void>;
 }
 
 /**
@@ -473,15 +495,16 @@ export function resolveConflict(
     const winnerHash = await fingerprint(winner);
     const winnerBare = await bareFingerprint(winner);
 
+    const winnerWas = getLastSynced(folder.target, winner.id);
     return {
       conflictFileNames,
       applied,
       ...(winner.pace ? { pace: winner.pace } : {}),
       ...(winner.proofread ? { proofread: winner.proofread } : {}),
       backup: await writeRotatingBackup(folder, winner),
-      commit: () => {
-        setLastSynced(folder.target, winner.id, winnerHash, winnerBare);
+      commit: async () => {
         if (winner.id !== local.id) folder.moveProject?.(local.id, winner.id);
+        await recordIfStill(winnerWas, folder.target, winner.id, winnerHash, winnerBare);
       },
     };
   });
@@ -514,6 +537,11 @@ export function pushCanonicalIfSafe(
     const folder = await getSyncFolder();
     if (!folder) return "unavailable" as const;
 
+    // Nothing is pushed while another tab's save can't be taken in; the footer says why.
+    if (typeof source === "function") {
+      const settled = await settle().then(() => true, () => false);
+      if (!settled) return "unavailable" as const;
+    }
     // As in `syncProject`: a getter is read now, with its baselines.
     const doc = typeof source === "function" ? source() : source;
     if (!doc) return "unavailable" as const;
@@ -537,17 +565,17 @@ export function pushCanonicalIfSafe(
 
     if (!read) {
       await writeLiveDoc(folder, doc.id, fileName, doc);
-      setLastSynced(folder.target, doc.id, localHash, localBare);
+      await record(folder.target, doc.id, localHash, localBare);
       return "created" as const;
     }
     const remoteHash = await fingerprint(read.doc);
     if (remoteHash === localHash) {
-      setLastSynced(folder.target, doc.id, localHash, localBare);
+      await record(folder.target, doc.id, localHash, localBare);
       return "in-sync" as const;
     }
     if (remoteHash === last) {
       await writeLiveDoc(folder, doc.id, fileName, doc, read.rev);
-      setLastSynced(folder.target, doc.id, localHash, localBare);
+      await record(folder.target, doc.id, localHash, localBare);
       return "updated" as const;
     }
     if (localBare === lastBare) adoptLastSynced(folder.target, doc.id, localBare);
@@ -558,7 +586,7 @@ export function pushCanonicalIfSafe(
       const mergedBare = await bareFingerprint(merged);
       // Unrecorded if the fold couldn't happen: the next Sync then merges again,
       // where recording it would let a later push drop the file's records.
-      if (fold(merged)) setLastSynced(folder.target, doc.id, mergedHash, mergedBare);
+      if (fold(merged)) await record(folder.target, doc.id, mergedHash, mergedBare);
       return "updated" as const;
     }
     return "behind" as const;
@@ -699,7 +727,7 @@ export function pullOnly(doc: StoryDoc, opts: { prompt?: boolean; strict?: boole
     const remoteHash = await fingerprint(remote);
     const localHash = await fingerprint(doc);
     if (remoteHash === localHash) {
-      setLastSynced(folder.target, doc.id, remoteHash, await bareFingerprint(remote));
+      await record(folder.target, doc.id, remoteHash, await bareFingerprint(remote));
       appliedHere.set(doc.id, remoteHash);
       noteViewed(doc.id, localHash);
       return { kind: "up-to-date" } as const;
@@ -710,11 +738,12 @@ export function pullOnly(doc: StoryDoc, opts: { prompt?: boolean; strict?: boole
 
     // Same bookkeeping as a normal pull, minus every write, and only once applied.
     const remoteBare = await bareFingerprint(remote);
+    const was = getLastSynced(folder.target, remote.id);
     const commit = async (applied: StoryDoc) => {
-      setLastSynced(folder.target, remote.id, remoteHash, remoteBare);
+      if (remote.id !== doc.id) folder.moveProject?.(doc.id, remote.id);
+      await recordIfStill(was, folder.target, remote.id, remoteHash, remoteBare);
       appliedHere.set(remote.id, remoteHash);
       noteViewed(remote.id, await fingerprint(applied));
-      if (remote.id !== doc.id) folder.moveProject?.(doc.id, remote.id);
     };
     return { kind: "pulled", doc: remote, commit } as const;
   });

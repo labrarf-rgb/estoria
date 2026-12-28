@@ -190,6 +190,58 @@ a Drive adapter implements — one file per project.
   Recovery screen and writes nothing.
 - **No IndexedDB** (some private windows): the old single-blob path, unchanged.
 
+### Several tabs, one saved copy (2026-12-27)
+
+Each tab holds whole projects in memory and they share one saved copy, so a save
+is never a plain write. [`store/persistence.ts`](../src/store/persistence.ts)
+writes only if every key still holds what this tab last saw, checked and written
+in one IndexedDB transaction (`writeIfUnmoved`), inside a Web Lock
+(`estoria-save`; a Sync takes its own lock first, never the reverse). If the copy
+moved, nothing is written: the tab reads it, merges three ways
+([`store/tabMerge.ts`](../src/store/tabMerge.ts)) and tries again.
+
+- **The merge:** what one side changed is taken, record by record and field by
+  field; Pace and marks merge as in Sync; books and versions line up by id, so
+  tabs may look at different ones; editing beats deleting. Where both wrote the
+  same thing, this tab's stays and the other copy is kept whole under Projects →
+  Saved copies ("Written in another tab", `savedCopy.reason: "tabs"`, never
+  trimmed or counted), with a notice that stays until closed.
+- **Versions and books** are listed exactly when their board is there
+  (`listed`). One written in while another tab deleted it stays listed when the
+  writing tab saves last; when the deleting tab saves last it goes, and the
+  writing is in the saved copy. One renamed, or marked main, stays either way.
+- **The other version is saved first.** Before a tab moves what it holds as
+  saved, the copy's record, words and pictures go down in one transaction and it
+  is listed (`secure`). If that fails nothing is written over, a Sync stops with
+  a message, and the retry reuses the same copy. A load also lists any
+  "Written in another tab" record the list lost in a browser crash.
+- **What counts as "the same thing":** text, lists and groups of settings. A
+  single number or on/off value changed in both tabs takes the saving tab's,
+  with no copy and no notice.
+- **A new chapter's text** is saved only together with the record that names
+  it, so no tab can find it unnamed and clear it.
+- **An idle tab** picks changes up on the `storage` event, and on focus, visible
+  and `pageshow` for a frozen one. It waits while it has anything unsaved, had a
+  keystroke in the last 2s, is composing text, or holds a focused one-line field.
+  View, open chapter, scroll and caret stay. Picking up writes nothing.
+- **Closing a tab** is synchronous and takes no lock: it writes only the crash
+  pads. `estoria:pad-owner:v1` (beside the pads, which keep their keys and
+  format) records who wrote each entry and over what. An entry is laid over the
+  saved copy only if that hasn't changed; otherwise both are kept. One tab's
+  pad write never discards another's (`estoria:pad-spill:v1`). Two closed tabs
+  that wrote the same thing are both kept; text for a chapter deleted elsewhere
+  meanwhile goes into a copy, titled "From a closed tab".
+- **Sync** first takes in other tabs' saves, and records a copy as agreed only
+  once this browser has saved it (`record` in `lib/sync.ts`), so a crash after a
+  pull or push can't bring older text back.
+- **Not covered:** a tab still running an older build saves as before. The old
+  single-blob layout (no IndexedDB) merges on save but has no idle pickup.
+  Where the move to separate records could not finish, the blob layout has
+  IndexedDB but neither check nor merge: an older tab overwrites, as before.
+  A project deleted in one tab stays if another has it open.
+- Tests: `store/tabs.test.ts`, `lib/crash.test.ts`, with the two-tab browser in
+  `src/test/browser.ts`.
+
 ### The load lock (added 2026-08-11)
 
 **Nothing is written until a load has said what is already there.** One
@@ -1212,7 +1264,8 @@ web half shipped later the same day (Session 24). **The contract:**
     A pulled or chosen copy is loaded only if the open project is the one that
     was compared and still reads the same; otherwise Sync compares again (at
     most three times) and normally ends in the conflict dialog. Nothing is
-    recorded as agreed until it has been loaded (`commit()`). A merge built
+    recorded as agreed until it has been loaded (`commit()`) and, since
+    2026-12-27, saved in this browser (`record`). A merge built
     from older text is not written. A restore backs up the project as it reads
     when replaced. Switching project mid-way loads and records nothing. Read
     only's refresh already refused a changed project. A Sync or automatic push

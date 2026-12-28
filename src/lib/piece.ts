@@ -190,7 +190,9 @@ export const SAVED_COPIES_KEPT = 5;
  */
 export function savedCopiesToTrim(stash: Record<string, StoryDoc>, fromId: string): StoryDoc[] {
   const copies = Object.values(stash)
-    .filter((d) => d.savedCopy?.fromId === fromId)
+    // Another tab's writing is not a version from before a change: it isn't
+    // counted, and so never pushes one of those out.
+    .filter((d) => d.savedCopy?.fromId === fromId && d.savedCopy.reason !== "tabs")
     .sort((a, b) => (a.savedCopy!.savedAt < b.savedCopy!.savedAt ? 1 : a.savedCopy!.savedAt > b.savedCopy!.savedAt ? -1 : 0));
   return copies
     .slice(SAVED_COPIES_KEPT)
@@ -207,6 +209,7 @@ export const SAVED_REASON: Record<SavedCopyReason, string> = {
   book: "Before turning back into a book",
   bringin: "Before moving into an anthology",
   takeout: "Before a piece was taken out",
+  tabs: "Written in another tab",
 };
 
 /** "4 Oct", or "4 Oct 2025" when it isn't this year. */

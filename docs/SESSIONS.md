@@ -7267,3 +7267,18 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
 - Ray preferred the wording the cards and footer already used. The paragraph menu now says **Stopped here** (was "Left
   off here"), the footer tooltip "Go to where I stopped", and the line under File → Proofread "Mark where you stopped".
   Wording only: the saved marks are unchanged.
+
+### 2026-12-27 — Two tabs, and a crash just after a pull
+
+- **Why:** the Proofread sync review found two older problems. Two tabs of one browser share one saved copy, so an older
+  tab could overwrite a newer one's writing before Sync could see a conflict. And Sync could record a pull before the
+  browser had saved it, so a crash there could bring older text back later.
+- **Tabs:** an idle tab picks up the other's saves. A save first checks whether the saved copy moved, and merges if so.
+  If both changed the same text, the saving tab keeps its own and the other goes to Projects → Saved copies, with a
+  message. That copy is saved before anything is overwritten.
+- **Sync:** a pull is recorded as agreed only once the browser has saved it.
+- **Reviews (Opus):** two rounds. Fixed: writing in a version or book deleted in another tab, a crash during a clash,
+  and never-opened books dropping off the list. The last fix was not re-reviewed.
+- **Verified:** `npm test` 848, typecheck, build. Ray tested two tabs on localhost: different chapters, the same
+  chapter, and Cmd+Z. Not tested: real Drive, Safari, Firefox, phones.
+- **After release:** reload every open tab. A tab on an older build is not protected and can still overwrite.

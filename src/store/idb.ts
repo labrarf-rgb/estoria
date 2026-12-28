@@ -187,3 +187,66 @@ export async function readFrom(store: string, key: string): Promise<string | und
     req.onerror = () => reject(req.error);
   });
 }
+
+/** Several stores as they stand at one moment. */
+export async function readAcross(stores: string[]): Promise<Map<string, Map<string, string>>> {
+  const out = new Map(stores.map((s) => [s, new Map<string, string>()]));
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(stores, "readonly");
+    for (const name of stores) {
+      const req = tx.objectStore(name).openCursor();
+      req.onsuccess = () => {
+        const cur = req.result;
+        if (!cur) return;
+        if (typeof cur.value === "string") out.get(name)!.set(String(cur.key), cur.value);
+        cur.continue();
+      };
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+  return out;
+}
+
+export interface CheckedWrite {
+  store: string;
+  key: string;
+  /** What this tab last saw there; `undefined` for nothing. */
+  was: string | undefined;
+  /** What to put; `undefined` deletes. */
+  next: string | undefined;
+}
+
+/**
+ * Write only if every key still holds what the caller last saw (or already what
+ * it wants), checked and written in one transaction, so no other tab can get in
+ * between. False: something moved, and nothing was written.
+ */
+export async function writeIfUnmoved(writes: CheckedWrite[]): Promise<boolean> {
+  if (writes.length === 0) return true;
+  const stores = [...new Set(writes.map((w) => w.store))];
+  const db = await openDb();
+  return new Promise<boolean>((resolve, reject) => {
+    const tx = db.transaction(stores, "readwrite");
+    let moved = false;
+    let left = writes.length;
+    for (const w of writes) {
+      const req = tx.objectStore(w.store).get(w.key);
+      req.onsuccess = () => {
+        const now = typeof req.result === "string" ? req.result : undefined;
+        if (now !== w.was && now !== w.next) moved = true;
+        if (--left || moved) return;
+        for (const x of writes) {
+          const os = tx.objectStore(x.store);
+          if (x.next === undefined) os.delete(x.key);
+          else os.put(x.next, x.key);
+        }
+      };
+    }
+    tx.oncomplete = () => resolve(!moved);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+}

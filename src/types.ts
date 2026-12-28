@@ -195,7 +195,7 @@ export type GrownInto = "work" | "collection";
 /** The change of form a saved copy was taken before. */
 // Lower-case letters only: the reason is written into the saved copy's file
 // name, and the Android app matches `-saved-[a-z]+-`.
-export type SavedCopyReason = "expand" | "collapse" | "series" | "merge" | "anthology" | "book" | "bringin" | "takeout";
+export type SavedCopyReason = "expand" | "collapse" | "series" | "merge" | "anthology" | "book" | "bringin" | "takeout" | "tabs";
 export interface SavedCopyInfo {
   reason: SavedCopyReason;
   /** ISO 8601. */

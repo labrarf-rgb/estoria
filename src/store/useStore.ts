@@ -53,6 +53,7 @@ import {
   type ChapterJoin,
 } from "@/lib/piece";
 import { writeSavedCopyFile } from "@/lib/sync";
+import { keepCaret } from "@/lib/keepCaret";
 import { filledTitle, forgetFilledTitle, forgetFilledTitles, rememberFilledTitle } from "@/lib/filledTitles";
 import { isApplyingRemote, isReadOnly, subscribeReadOnly, whileApplyingRemote } from "@/lib/readOnly";
 import { appliesToBoard, appliesToSeries, layoutBooks, layoutChapters, type TempLayout } from "@/lib/tempArrange";
@@ -143,7 +144,17 @@ import {
   templateQuestion,
   writtenSceneCount,
 } from "@/lib/shortStoryTemplates";
-import { downloadProjectFile, normalizeDoc, reconcileWords, zustandStorage } from "@/store/persistence";
+import {
+  downloadProjectFile,
+  normalizeDoc,
+  reconcileWords,
+  zustandStorage,
+  afterLoad,
+  bindStore,
+  onTabNotice,
+} from "@/store/persistence";
+import type { Library } from "@/store/tabMerge";
+import type { PersistedShape, TabNotice } from "@/store/persistence";
 import { markHydrated } from "@/store/hydration";
 import {
   autoTheme,
@@ -455,6 +466,9 @@ interface StoreState extends UiState {
   /** Bring a saved copy back as an ordinary project, and open it. */
   openSavedCopy: (id: string) => void;
   dismissSavedNotice: () => void;
+  /** Two tabs wrote the same thing: where the other version went. Transient, stays until closed. */
+  tabNotice: TabNotice | null;
+  dismissTabNotice: () => void;
   /**
    * Write a just-made saved copy to the Estoria folder, note the file on the
    * copy, then trim that project's oldest browser copies past
@@ -571,6 +585,7 @@ interface StoreState extends UiState {
   storyTemplateSeq: number;
   replaceDoc: (doc: StoryDoc) => void;
   applyRemoteDoc: (doc: StoryDoc) => void;
+  adoptLibrary: (next: Library) => void;
   /** Read only: Auto-arrange this window only; `doc` is never touched (lib/tempArrange.ts). */
   tempArrangeBoard: () => void;
   tempArrangeSeries: () => void;
@@ -1371,8 +1386,10 @@ export const useStore = create<StoreState>()(
       },
 
       dismissSavedNotice: () => set({ savedNotice: null }),
+      dismissTabNotice: () => set({ tabNotice: null }),
 
       trimNotice: null,
+      tabNotice: null,
       dismissTrimNotice: () => set({ trimNotice: null }),
       fileSavedCopy: async (copy) => {
         if (isReadOnly()) return;
@@ -2685,6 +2702,30 @@ export const useStore = create<StoreState>()(
         }));
       },
 
+      // Another tab's saved changes (store/tabMerge.ts). Only the projects move:
+      // the view, the open chapter, dialogs and the camera stay as they are.
+      adoptLibrary: (next) => {
+        const s = get();
+        const doc = next.docs.get(next.activeId) ?? s.doc;
+        const projectStash = Object.fromEntries([...next.docs].filter(([id]) => id !== doc.id));
+        const textOf = (d: StoryDoc) => d.chapters.find((c) => c.id === s.manuscriptUndo?.chapterId)?.manuscript;
+        dropTyping();
+        dropProofBursts();
+        const restoreCaret = keepCaret();
+        whileApplyingRemote(() =>
+          set({
+            doc,
+            projectStash,
+            ...(s.openCh !== null && !doc.chapters.some((c) => c.id === s.openCh)
+              ? { openCh: null, view: "board" as View }
+              : {}),
+            // An undo of text another tab has since changed would take that with it.
+            ...(s.manuscriptUndo && textOf(doc) !== textOf(s.doc) ? { manuscriptUndo: null } : {}),
+          })
+        );
+        restoreCaret();
+      },
+
       // Read only: a newer copy from the file replaces this window's project.
       // The one action the read-only guard lets through. Unlike `replaceDoc`
       // it leaves the person where they are (the view, the open chapter) when
@@ -3602,10 +3643,22 @@ export const useStore = create<StoreState>()(
   )
 );
 
+// Saving merges with what other tabs of this browser saved (store/persistence.ts).
+bindStore({
+  read: () => useStore.getState() as unknown as PersistedShape,
+  adopt: (next) => useStore.getState().adoptLibrary(next),
+  touch: () => useStore.setState({}),
+});
+
+onTabNotice((tabNotice) => useStore.setState({ tabNotice }));
+
 // Persist reads the store back asynchronously (see store/hydration.ts). Both
 // lines are needed: the callback for the normal case, and the check for the
 // race where hydration finished before this module got here.
-useStore.persist.onFinishHydration(() => markHydrated());
+useStore.persist.onFinishHydration(() => {
+  markHydrated();
+  afterLoad();
+});
 if (useStore.persist.hasHydrated()) markHydrated();
 
 // Read only's window-only arrangement (lib/tempArrange.ts) belongs to one

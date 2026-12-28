@@ -2,8 +2,7 @@ import type { DriveFile } from "@/lib/drive";
 import type { DriveFolder } from "@/lib/driveFolder";
 import { markBackedUp, startDriveConnect } from "@/lib/driveSession";
 import { activeTarget, chosenTarget, driveAvailableHere } from "@/lib/syncTarget";
-import { bareFingerprint, canonicalFileName, fingerprint, projectFileText, pushCanonicalIfSafe } from "@/lib/sync";
-import { setLastSynced } from "@/lib/syncBaseline";
+import { bareFingerprint, canonicalFileName, fingerprint, projectFileText, pushCanonicalIfSafe, record } from "@/lib/sync";
 import { normalizeDoc } from "@/store/persistence";
 import { useStore } from "@/store/useStore";
 import type { StoryDoc } from "@/types";
@@ -36,7 +35,7 @@ export async function openFromDrive(folder: DriveFolder, file: DriveFile): Promi
   // Opening can tidy the project (word counts recounted, an older file
   // brought up to date); recording the file as agreed lets that tidy-up
   // fast-forward to Drive instead of reading as a conflict on the first Sync.
-  setLastSynced("drive", opened, await fingerprint(doc), await bareFingerprint(doc));
+  await record("drive", opened, await fingerprint(doc), await bareFingerprint(doc));
   markBackedUp(opened);
   return "opened";
 }
@@ -65,7 +64,7 @@ async function createAndPush(folder: DriveFolder, doc: StoryDoc, name: string) {
   const hash = await fingerprint(doc);
   const bare = await bareFingerprint(doc);
   await folder.createLive(doc.id, name, text);
-  setLastSynced("drive", doc.id, hash, bare);
+  await record("drive", doc.id, hash, bare);
   return pushCanonicalIfSafe(() => latest(doc.id) ?? doc);
 }
 

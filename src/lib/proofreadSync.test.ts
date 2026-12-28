@@ -134,7 +134,7 @@ describe("typing while a marks-only sync runs", () => {
     // As the footer does it.
     useStore.getState().mergePace(res.doc.pace);
     useStore.getState().mergeProofread(res.doc.proofread);
-    res.commit();
+    await res.commit();
 
     const here = useStore.getState().doc;
     expect(here.chapters[0].manuscript).toContain("typed during the sync");

@@ -31,6 +31,9 @@ import {
   STORE_PROJECTS,
   STORE_PROSE,
   writeAcross,
+  readAcross,
+  writeIfUnmoved,
+  type CheckedWrite,
 } from "@/store/idb";
 import { loadAllImages, mergeImages, splitImages, writeImages } from "@/store/images";
 import {
@@ -43,6 +46,7 @@ import {
   writePad,
   writeProse,
 } from "@/store/prose";
+import { makeSavedCopy } from "@/lib/piece";
 import {
   clearMapPad,
   dropFromMapPad,
@@ -53,6 +57,8 @@ import {
   writeMapPad,
   writeProjects,
 } from "@/store/projects";
+import { padHash, claimPads, disownPads, dropSpilled, judgePad, ownPads, padOwners, spilled, TAB_ID, type PadEntry } from "@/store/pads";
+import { mergeLibrary, same, type Library } from "@/store/tabMerge";
 import type { PersistStorage } from "zustand/middleware";
 
 /**
@@ -524,49 +530,354 @@ function currentSplit(): Split | null {
   return splitCache;
 }
 
-/**
- * Write the changed manuscripts.
- *
- * Order matters and is the whole safety argument: the synchronous pad first,
- * then the asynchronous IndexedDB write, then the pad is cleared only for the
- * keys that actually landed. A tab closed anywhere in the middle loses nothing.
- */
-function flushProse(split: Split): void {
-  const dirty = new Map<string, string>();
-  for (const [k, v] of split.prose) if (lastProse.get(k) !== v) dirty.set(k, v);
-  const stale = staleKeys(split.prose, new Set(lastProse.keys()), split.projectIds);
-  if (dirty.size === 0 && stale.length === 0) return;
+// ---- One browser, several tabs ----------------------------------------------
+//
+// Every tab holds whole projects in memory and they all share one saved copy, so
+// a save is never a plain write: it is "write this over what I last saw". The
+// `last*` maps are what this tab last saw. If the saved copy has moved on,
+// nothing is written; the tab reads it, merges the two (`store/tabMerge.ts`),
+// takes the result on screen and tries again. A tab with nothing unsaved does
+// the same when another tab says it has saved.
 
-  writePad(dirty);
-  void writeProse(dirty, stale)
-    .then(() => {
-      for (const [k, v] of dirty) lastProse.set(k, v);
-      for (const k of stale) lastProse.delete(k);
-      clearPad(dirty.keys());
-      proseFailed = false;
-    })
-    .catch(() => {
-      // The pad still holds this text and is deliberately not cleared, so the
-      // words survive the failure — but the writer is told, because prose that
-      // only exists in a recovery pad is not prose that is safely saved.
-      proseFailed = true;
-      setSaveStatus({ state: "error", savedAt: saveStatus.savedAt, reason: "prose" });
-    });
+/** Changes on every save that wrote something; other tabs watch it. */
+const TOKEN_KEY = "estoria:save-token";
+const SAVE_LOCK = "estoria-save";
+const tabLock = (tab: string) => `estoria-tab:${tab}`;
+/** How long after the last keystroke another tab's save is left waiting. */
+const TYPING_MS = 2000;
+
+/** The store, as this module needs it. `useStore` binds itself. */
+export interface StoreHost {
+  read(): PersistedShape;
+  /** Take a merged library on screen, leaving the view where it is. */
+  adopt(next: Library): void;
+  /** Have the store saved, though nothing in it has just changed. */
+  touch(): void;
+}
+let host: StoreHost | null = null;
+
+export function bindStore(h: StoreHost): void {
+  host = h;
+}
+
+export interface TabNotice {
+  /** The projects holding the other tab's writing, by title. */
+  copies: string[];
+  /** Which chapters or records both tabs had written. */
+  what: string[];
+}
+const noticeListeners = new Set<(n: TabNotice) => void>();
+let held: TabNotice | null = null;
+
+export function onTabNotice(fn: (n: TabNotice) => void): () => void {
+  noticeListeners.add(fn);
+  if (held) fn(held);
+  held = null;
+  return () => noticeListeners.delete(fn);
+}
+
+function tell(n: TabNotice): void {
+  if (noticeListeners.size === 0) held = n;
+  noticeListeners.forEach((fn) => fn(n));
+}
+
+let seenToken: string | null = null;
+let tokenN = 0;
+let lastBlob: string | null = null;
+/**
+ * What this tab holds where it reads differently from the saved copy without
+ * having changed anything (which book is showing, say). Writing those would
+ * have two tabs trading saves for as long as both were open.
+ */
+let quiet = new Map<string, string>();
+
+const storedToken = (): string | null => {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+};
+
+function announce(): void {
+  try {
+    const before = localStorage.getItem(TOKEN_KEY);
+    const next = `${TAB_ID}:${++tokenN}`;
+    localStorage.setItem(TOKEN_KEY, next);
+    // Someone else saved since this tab looked: still to be caught up on.
+    if (before === seenToken) seenToken = next;
+  } catch {
+    // Storage denied: the check inside each write still holds.
+  }
+}
+
+const changed = (kind: string, key: string, value: string, saved: Map<string, string>) =>
+  saved.get(key) !== value && quiet.get(kind + key) !== value;
+
+function dirtyOf(split: Split) {
+  const prose = new Map<string, string>();
+  const images = new Map<string, string>();
+  const maps = new Map<string, string>();
+  for (const [k, v] of split.prose) if (changed("p", k, v, lastProse)) prose.set(k, v);
+  for (const [k, v] of split.images) if (changed("i", k, v, lastImages)) images.set(k, v);
+  // A live project on a pinned id — one whose damaged record could not be
+  // copied aside — cannot be written without destroying that record. It is
+  // not written, and the footer says so rather than claiming it saved.
+  const pinned = new Set(quarantined.filter((q) => q.key === q.id).map((q) => q.id));
+  let blocked = false;
+  for (const [id, d] of split.docs) {
+    const json = jsonOf(d);
+    if (!changed("m", id, json, lastProjectJson)) continue;
+    if (pinned.has(id)) blocked = true;
+    else maps.set(id, json);
+  }
+  return { prose, images, maps, blocked };
+}
+
+/** The synchronous half of a save: what is in flight, somewhere a closed tab keeps it. */
+function padNow(split: Split, maps: boolean): void {
+  const dirty = dirtyOf(split);
+  ownPads(dirty.prose, readPad(), (k) => lastProse.get(k), (k) => k);
+  writePad(dirty.prose);
+  if (!maps) return;
+  ownPads(dirty.maps, readMapPad(), (k) => lastProjectJson.get(k), (k) => `m:${k}`);
+  writeMapPad(dirty.maps);
 }
 
 /**
- * Write the changed pictures.
- *
- * **No crash pad here, deliberately.** The pad exists because IndexedDB is
- * async and `beforeunload` is not, and it is affordable for prose because prose
- * is small. A picture in the pad would be several megabytes of base64 in
- * localStorage — recreating, on the recovery path, the exact quota failure this
- * split exists to remove. The exposure is a different shape anyway: prose is a
- * continuous stream of keystrokes, a picture is one deliberate act, and the
- * unprotected window is the ~200ms between picking the file and the write
- * landing. A picture lost there is a file the writer still has and can pick
- * again; there is no equivalent for words.
+ * After a merge, this tab's pad entries hold text from before it. Left there,
+ * the next load would take them for unsaved writing and set a copy aside.
  */
+function repad(): void {
+  // With nothing waiting to be saved there is nothing to pad again, and an
+  // entry dropped then might be the only copy of what it holds.
+  const split = currentSplit();
+  if (!split) return;
+  const owners = padOwners();
+  const mine = (name: string) => owners[name]?.tab === TAB_ID;
+  const prose = new Map(Object.entries(readPad()).filter(([k]) => mine(k)));
+  const maps = new Map(Object.entries(readMapPad()).filter(([id]) => mine(`m:${id}`)));
+  if (prose.size === 0 && maps.size === 0) return;
+  clearPad(prose);
+  clearMapPad(maps);
+  disownPads([...prose.keys(), ...[...maps.keys()].map((id) => `m:${id}`)]);
+  padNow(split, true);
+}
+
+function shellIds(split: Split): { mine: string[]; deleted: string[] } {
+  const { doc, projectStash } = split.stripped.state;
+  const mine = [doc.id, ...Object.keys(projectStash ?? {}).filter((id) => id !== doc.id)];
+  const live = new Set(mine);
+  const setAside = new Set(quarantined.map((q) => q.id));
+  return { mine, deleted: [...lastIndex].filter((id) => !live.has(id) && !setAside.has(id)) };
+}
+
+/**
+ * The project list, merged: a project another tab added stays listed, and one it
+ * deleted isn't listed again unless this tab has changed it since.
+ */
+function writeShell(split: Split, removing: boolean): Promise<void> {
+  const { doc, projectStash: _stash, ...prefs } = split.stripped.state;
+  const { mine, deleted } = shellIds(split);
+  let stored: Shell | null = null;
+  try {
+    stored = JSON.parse(localStorage.getItem(SHELL_KEY) ?? "null") as Shell | null;
+  } catch {
+    // Unreadable: this tab's list replaces it.
+  }
+  const listed = new Set(stored?.projectIds ?? mine);
+  const gone = (id: string) =>
+    id !== doc.id &&
+    lastIndex.has(id) &&
+    !listed.has(id) &&
+    !changed("m", id, jsonOf(split.docs.get(id)!), lastProjectJson);
+  const projectIds = [
+    ...mine.filter((id) => !gone(id)),
+    ...[...listed].filter((id) => !mine.includes(id) && !(removing && deleted.includes(id))),
+  ];
+  const shell: Shell = {
+    layout: 2,
+    version: split.stripped.version,
+    state: prefs,
+    activeProjectId: doc.id,
+    projectIds,
+    ...(quarantined.length ? { quarantined } : {}),
+  };
+  lastShell = shell;
+  return activeAdapter.saveShell(JSON.stringify(shell));
+}
+
+/**
+ * The asynchronous half: write what changed to IndexedDB, checked against what
+ * this tab last saw, all in one transaction. `maps` adds the project records and
+ * deletions to the manuscripts and pictures.
+ *
+ * **Deleting is the one destructive path, and it is narrow on purpose.** A
+ * project is removed only when this tab held it and its snapshot now holds it
+ * nowhere — what `deleteProject` does — and nobody has changed it meanwhile.
+ */
+async function landSplit(maps: boolean): Promise<boolean> {
+  const caughtUp = () =>
+    catchUpHere().then(
+      () => true,
+      () => {
+        setSaveStatus({ state: "error", savedAt: saveStatus.savedAt, reason: "storage" });
+        return false;
+      }
+    );
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (storedToken() !== seenToken && !(await caughtUp())) return false;
+    const value = pending;
+    const split = currentSplit();
+    if (!value || !split) return true;
+    const { prose, images, maps: records, blocked } = dirtyOf(split);
+    const { deleted } = shellIds(split);
+    const doomed = new Set(maps ? deleted : []);
+    const staleProse = staleKeys(split.prose, new Set(lastProse.keys()), split.projectIds).filter((k) => !unnamed.has(k));
+    staleProse.push(...[...lastProse.keys()].filter((k) => doomed.has(projectOf(k))));
+    // A new chapter's text goes down with the record that names it, in one
+    // transaction, so another tab can never find it unnamed and save over it.
+    // Removals wait for the record too.
+    if (!maps) {
+      for (const k of [...prose.keys()]) if (!isNamed(k)) prose.delete(k);
+      staleProse.length = 0;
+    }
+    const staleImages = staleKeys(split.images, new Set(lastImages.keys()), split.projectIds).filter((k) => !unnamed.has(k));
+    staleImages.push(...[...lastImages.keys()].filter((k) => doomed.has(projectOf(k))));
+    const writes: CheckedWrite[] = [];
+    const add = (store: string, key: string, was: string | undefined, next: string | undefined) =>
+      writes.push({ store, key, was, next });
+    for (const [k, v] of prose) add(STORE_PROSE, k, lastProse.get(k), v);
+    for (const k of staleProse) add(STORE_PROSE, k, lastProse.get(k), undefined);
+    for (const [k, v] of images) add(STORE_IMAGES, k, lastImages.get(k), v);
+    for (const k of staleImages) add(STORE_IMAGES, k, lastImages.get(k), undefined);
+    if (maps) {
+      for (const [id, v] of records) add(STORE_PROJECTS, id, lastProjectJson.get(id), v);
+      for (const id of doomed) add(STORE_PROJECTS, id, lastProjectJson.get(id), undefined);
+    }
+
+    let ok: boolean;
+    try {
+      ok = await writeIfUnmoved(writes);
+    } catch {
+      // The pads still hold the text and are deliberately not cleared, so the
+      // words survive the failure — but the writer is told.
+      if (prose.size || staleProse.length) proseFailed = true;
+      if (images.size || staleImages.length) imagesFailed = true;
+      if (maps) mapFailed = true;
+      const reason = proseFailed ? "prose" : imagesFailed ? "images" : "map";
+      setSaveStatus({ state: "error", savedAt: saveStatus.savedAt, reason });
+      return false;
+    }
+    if (!ok) {
+      if (!(await caughtUp())) return false;
+      continue;
+    }
+
+    for (const [k, v] of prose) lastProse.set(k, v);
+    for (const k of staleProse) lastProse.delete(k);
+    for (const [k, v] of images) lastImages.set(k, v);
+    for (const k of staleImages) lastImages.delete(k);
+    // Written now, so what `quiet` remembered about them is out of date.
+    for (const k of [...prose.keys(), ...staleProse]) quiet.delete("p" + k);
+    for (const k of [...prose.keys(), ...images.keys()]) unnamed.delete(k);
+    for (const k of [...images.keys(), ...staleImages]) quiet.delete("i" + k);
+    clearPad(prose);
+    disownPads([...prose.keys()].filter((k) => !(k in readPad())));
+    dropSpilled(spilled().filter((e) => !e.key.startsWith("m:") && lastProse.get(e.key) === e.value));
+    proseFailed = false;
+    imagesFailed = false;
+    let shellOk = true;
+    if (maps) {
+      for (const id of [...records.keys(), ...doomed]) quiet.delete("m" + id);
+      for (const [id, v] of records) lastProjectJson.set(id, v);
+      for (const id of doomed) lastProjectJson.delete(id);
+      clearMapPad(records);
+      dropSpilled(spilled().filter((e) => e.key.startsWith("m:") && lastProjectJson.get(e.key.slice(2)) === e.value));
+      disownPads([...records.keys()].filter((id) => !(id in readMapPad())).map((id) => `m:${id}`));
+      if (doomed.size) dropFromMapPad(doomed);
+      try {
+        await writeShell(split, true);
+      } catch {
+        shellOk = false;
+      }
+      lastIndex = new Set(shellIds(split).mine);
+      // And this tab's own that were moved aside: what it holds now is newer.
+      dropSpilled([...takenIn, ...spilled().filter((e) => e.owner?.tab === TAB_ID)]);
+      takenIn = [];
+      mapFailed = blocked;
+      shellFailed = !shellOk;
+      if (pending === value) {
+        pending = null;
+        splitCache = null;
+      }
+    }
+    if (writes.length) announce();
+    if (shellFailed) setSaveStatus({ state: "error", savedAt: saveStatus.savedAt, reason: "storage" });
+    else if (mapFailed) setSaveStatus({ state: "error", savedAt: saveStatus.savedAt, reason: "map" });
+    else if (maps) markSavedIfClean();
+    return shellOk && !blocked;
+  }
+  setSaveStatus({ state: "error", savedAt: saveStatus.savedAt, reason: "map" });
+  return false;
+}
+
+let chain: Promise<unknown> = Promise.resolve();
+let working = 0;
+
+/** One at a time in this tab, and across the browser's tabs where Web Locks exist. */
+function queued<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  const run = () => (locks ? locks.request(SAVE_LOCK, fn) : fn()) as Promise<T>;
+  working++;
+  const next = chain.then(run, run);
+  chain = next.catch(() => {}).finally(() => working--);
+  return next;
+}
+
+function markSavedIfClean(): void {
+  // Only part of it landed? Saying "saved" while another write is failing
+  // would be the more comforting lie and the more expensive one.
+  if (proseFailed || imagesFailed || mapFailed || shellFailed) return;
+  setSaveStatus({ state: "saved", savedAt: Date.now() });
+}
+
+/** Both payloads, on the shared short timer. */
+function flushPayloads(): void {
+  if (payloadTimer != null) {
+    clearTimeout(payloadTimer);
+    payloadTimer = null;
+  }
+  if (!writesArmed || layout !== "split") return;
+  const split = currentSplit();
+  if (!split || !payloadsEnabled) return;
+  padNow(split, false);
+  void queued(() => landSplit(false)).catch(() => {});
+}
+
+function flushMap(): Promise<boolean> {
+  if (saveTimer != null) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  if (!writesArmed) return Promise.resolve(pending === null);
+  const split = currentSplit();
+  if (!split) return chain.then(() => !(proseFailed || imagesFailed || mapFailed || shellFailed));
+  if (layout !== "split") return saveBlobLayout();
+  padNow(split, true);
+  // The list goes down now, so a tab closing here still shows a new project.
+  // Removals wait for the write if another tab has saved since this one looked.
+  const listed = writeShell(split, storedToken() === seenToken).catch(() => {
+    shellFailed = true;
+    setSaveStatus({ state: "error", savedAt: saveStatus.savedAt, reason: "storage" });
+  });
+  return queued(async () => {
+    await listed;
+    return landSplit(true);
+  }).catch(() => false);
+}
+
+/** The blob layout's pictures, as they were always written. */
 function flushImages(split: Split): void {
   const dirty = new Map<string, string>();
   for (const [k, v] of split.images) if (lastImages.get(k) !== v) dirty.set(k, v);
@@ -585,146 +896,548 @@ function flushImages(split: Split): void {
     });
 }
 
-/** Both payloads, on the shared short timer. */
-function flushPayloads(): void {
-  if (payloadTimer != null) {
-    clearTimeout(payloadTimer);
-    payloadTimer = null;
-  }
-  if (!writesArmed) return;
-  const split = currentSplit();
-  if (!split || !payloadsEnabled) return;
-  flushProse(split);
-  flushImages(split);
-}
-
-function markSavedIfClean(): void {
-  // Only part of it landed? Saying "saved" while another write is failing
-  // would be the more comforting lie and the more expensive one.
-  if (proseFailed || imagesFailed || mapFailed || shellFailed) return;
-  setSaveStatus({ state: "saved", savedAt: Date.now() });
-}
-
 /**
- * Write the maps that changed, and the shell.
- *
- * Order, as for prose: the changed maps go to the synchronous pad first, then
- * the shell (synchronous too), then the IndexedDB write, and each pad entry is
- * cleared only once its write has landed. A tab closed anywhere in the middle
- * reloads from the pad. Only projects whose map actually changed are written —
- * usually just the open one.
- *
- * **Deleting is the one destructive path, and it is narrow on purpose.** A
- * project is removed only when the previous shell listed it and this snapshot
- * holds it nowhere — what `deleteProject` does — and then its map, manuscripts
- * and pictures go in one transaction. A quarantined project is never in that
- * set. The prose and image flushes keep their own rule (a project absent from
- * the snapshot is left alone), so nothing else can delete across projects.
+ * The single-blob layout, synchronous as it always was, so the check and the
+ * write are one step. With the payloads in IndexedDB as well (a move to records
+ * that could not finish) there is no merge: that keeps the old behaviour.
  */
-function flushProjects(split: Split): void {
-  const { doc, projectStash, ...prefs } = split.stripped.state;
-  const projectIds = [doc.id, ...Object.keys(projectStash ?? {}).filter((id) => id !== doc.id)];
-  const live = new Set(projectIds);
-  const pinned = new Set(quarantined.filter((q) => q.key === q.id).map((q) => q.id));
-  const setAside = new Set(quarantined.map((q) => q.id));
-
-  const dirty = new Map<string, string>();
-  // A live project on a pinned id — one whose damaged record could not be
-  // copied aside — cannot be written without destroying that record. It is
-  // not written, and the footer says so rather than claiming it saved.
-  let blocked = false;
-  for (const [id, d] of split.docs) {
-    const json = jsonOf(d);
-    if (lastProjectJson.get(id) === json) continue;
-    if (pinned.has(id)) blocked = true;
-    else dirty.set(id, json);
-  }
-  const deleted = [...lastIndex].filter((id) => !live.has(id) && !setAside.has(id));
-
-  const shell: Shell = {
-    layout: 2,
-    version: split.stripped.version,
-    state: prefs,
-    activeProjectId: doc.id,
-    projectIds,
-    ...(quarantined.length ? { quarantined } : {}),
-  };
-
-  writeMapPad(dirty);
-  if (deleted.length) dropFromMapPad(deleted);
-  const shellWrite = activeAdapter.saveShell(JSON.stringify(shell));
-  lastShell = shell;
-  lastIndex = live;
-
-  const mapWrite = dirty.size ? activeAdapter.saveProjects(dirty, []) : Promise.resolve();
-  const doomed = new Set(deleted);
-  const proseGone = [...lastProse.keys()].filter((k) => doomed.has(projectOf(k)));
-  const imagesGone = [...lastImages.keys()].filter((k) => doomed.has(projectOf(k)));
-  const deleteWrite = deleted.length
-    ? writeAcross({
-        [STORE_PROJECTS]: { deletes: deleted },
-        [STORE_PROSE]: { deletes: proseGone },
-        [STORE_IMAGES]: { deletes: imagesGone },
-      })
-    : Promise.resolve();
-
-  void Promise.allSettled([shellWrite, mapWrite, deleteWrite]).then(([s, m, d]) => {
-    shellFailed = s.status === "rejected";
-    if (m.status === "fulfilled") {
-      for (const [id, json] of dirty) lastProjectJson.set(id, json);
-      clearMapPad(dirty);
+function saveBlobLayout(): Promise<boolean> {
+  if (!payloadsEnabled && typeof localStorage !== "undefined") {
+    try {
+      const now = localStorage.getItem(BLOB_KEY);
+      if (now !== null && lastBlob !== null && now !== lastBlob) {
+        const theirs = (JSON.parse(now) as Stored).state;
+        const base = (JSON.parse(lastBlob) as Stored).state;
+        take(docsOfState(base), docsOfState(theirs));
+        lastBlob = now;
+      }
+    } catch {
+      // Unreadable: nothing to merge with.
     }
-    if (d.status === "fulfilled") {
-      for (const id of deleted) lastProjectJson.delete(id);
-      for (const k of proseGone) lastProse.delete(k);
-      for (const k of imagesGone) lastImages.delete(k);
-    }
-    // A failed delete leaves data no shell lists: it can never load again, it
-    // only takes up room. Not worth alarming a writer over.
-    mapFailed = m.status === "rejected" || blocked;
-    if (shellFailed) setSaveStatus({ state: "error", savedAt: saveStatus.savedAt, reason: "storage" });
-    else if (mapFailed) setSaveStatus({ state: "error", savedAt: saveStatus.savedAt, reason: "map" });
-    else markSavedIfClean();
-  });
-}
-
-function flushMap(): void {
-  if (saveTimer != null) {
-    clearTimeout(saveTimer);
-    saveTimer = null;
   }
-  if (!writesArmed) return;
   const split = currentSplit();
-  if (!split) return;
+  if (!split) return Promise.resolve(true);
   pending = null;
   splitCache = null;
-  if (layout === "split") return flushProjects(split);
   // The marker travels with the blob it describes, so the next load knows
   // whether these chapters are prose-free (and these books cover-free) because
   // there is none or because it lives in IndexedDB. `proseExternal` is written
   // alongside it only so that an older build still refuses this blob rather
   // than loading it blank — see the note on `Stored`.
+  if (payloadsEnabled) {
+    flushImages(split);
+    const dirty = new Map([...split.prose].filter(([k, v]) => lastProse.get(k) !== v));
+    writePad(dirty);
+    void writeProse(dirty, staleKeys(split.prose, new Set(lastProse.keys()), split.projectIds))
+      .then(() => {
+        for (const [k, v] of dirty) lastProse.set(k, v);
+        clearPad(dirty);
+      })
+      .catch(() => {
+        proseFailed = true;
+        setSaveStatus({ state: "error", savedAt: saveStatus.savedAt, reason: "prose" });
+      });
+  }
   const value = JSON.stringify({
     ...split.stripped,
     payloadsExternal: payloadsEnabled,
     proseExternal: payloadsEnabled,
   });
-  void activeAdapter
-    .saveBlob(value)
-    .then(() => {
+  return activeAdapter.saveBlob(value).then(
+    () => {
+      lastBlob = value;
       shellFailed = false;
       markSavedIfClean();
-    })
-    .catch(() => {
+      return true;
+    },
+    () => {
       shellFailed = true;
       setSaveStatus({ state: "error", savedAt: saveStatus.savedAt, reason: "storage" });
-    });
+      return false;
+    }
+  );
 }
 
 /** Everything, now. Payloads before the map, so the pad is written either way. */
 function flushSave(): void {
   flushPayloads();
-  flushMap();
+  void flushMap();
+}
+
+/**
+ * Save everything and say whether it landed. True means this browser holds what
+ * the store holds, so a Sync may record it as agreed.
+ */
+export async function saveNow(): Promise<boolean> {
+  // Until a load has succeeded nothing here is ever written, so there is no
+  // save to wait for. The app shows no Sync then either.
+  if (!writesArmed) return true;
+  if (payloadTimer != null) {
+    clearTimeout(payloadTimer);
+    payloadTimer = null;
+  }
+  return flushMap();
+}
+
+/**
+ * Whether another tab has saved since this one last looked, or left text in a
+ * pad that may now be a closed tab's and so this one's to take in.
+ */
+export const movedElsewhere = (): boolean =>
+  writesArmed &&
+  layout === "split" &&
+  (storedToken() !== seenToken ||
+    Object.values(padOwners()).some((o) => o.tab !== TAB_ID) ||
+    spilled().some((e) => e.owner && e.owner.tab !== TAB_ID));
+
+/** Take in what other tabs have saved, then save: before any Sync reads the project. */
+export async function settle(): Promise<boolean> {
+  if (movedElsewhere()) await queued(catchUpHere);
+  return saveNow();
+}
+
+// ---- Taking in another tab's save --------------------------------------------
+
+const docsOfState = (state: PersistedShape): Map<string, StoryDoc> =>
+  new Map([state.doc, ...Object.values(state.projectStash ?? {})].map((d) => [d.id, d]));
+
+/** Merge with what the store holds this instant, and hand it the result. */
+function take(base: Map<string, StoryDoc>, theirs: Map<string, StoryDoc>): Library | null {
+  if (!host) return null;
+  const state = host.read();
+  const next = mergeLibrary(base, docsOfState(state), theirs, state.doc.id);
+  if (next.changed) host.adopt(next);
+  return next;
+}
+
+async function deadTabs(): Promise<(tab: string) => boolean> {
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  if (!locks?.query) return () => false;
+  const alive = new Set((await locks.query()).held?.map((l) => l.name));
+  return (tab) => !alive.has(tabLock(tab));
+}
+
+/**
+ * Put another tab's version of a project where it can be found, before anything
+ * here may be written over it: the records and their words in one transaction,
+ * then the listing.
+ */
+async function secure(copy: StoryDoc): Promise<void> {
+  const s = splitDoc(copy);
+  const writes: CheckedWrite[] = [{ store: STORE_PROJECTS, key: copy.id, was: undefined, next: jsonOf(s.doc) }];
+  for (const [key, next] of s.prose) writes.push({ store: STORE_PROSE, key, was: undefined, next });
+  for (const [key, next] of s.images) writes.push({ store: STORE_IMAGES, key, was: undefined, next });
+  if (!(await writeIfUnmoved(writes))) throw new Error("the copy could not be saved");
+  const shell = JSON.parse(localStorage.getItem(SHELL_KEY) ?? "null") as Shell | null;
+  if (shell && !shell.projectIds.includes(copy.id))
+    await activeAdapter.saveShell(JSON.stringify({ ...shell, projectIds: [...shell.projectIds, copy.id] }));
+}
+
+/**
+ * Copies made for a catch-up that hasn't finished, by the version they hold. A
+ * retry saves the same one again, not another.
+ */
+const madeCopies = new Map<string, StoryDoc>();
+
+/**
+ * Read the saved copy and merge it in. Only inside `queued`. Throws, with this
+ * tab's idea of what is saved unmoved, if a copy it owes can't be saved: every
+ * write is checked against that, so nothing can then replace the other version.
+ */
+async function catchUpHere(): Promise<void> {
+  try {
+    // Each pass that saves a copy reads again, since the copy is now part of what is saved.
+    for (let pass = 0; pass < 5; pass++) {
+      if (await catchUpPass()) return madeCopies.clear();
+    }
+  } catch {
+    // Said below: a Sync or a restore shows this to the person.
+  }
+  throw new Error("The other tab's version couldn't be saved in this browser, so nothing was changed.");
+}
+
+async function catchUpPass(): Promise<boolean> {
+  const token = storedToken();
+  if (!host || !writesArmed || layout !== "split") return true;
+  const dead = await deadTabs();
+  const read = await readAcross([STORE_PROJECTS, STORE_PROSE, STORE_IMAGES]);
+  const records = read.get(STORE_PROJECTS)!;
+  const prose = read.get(STORE_PROSE)!;
+  const images = read.get(STORE_IMAGES)!;
+  let shell: Shell | null = null;
+  try {
+    shell = JSON.parse(localStorage.getItem(SHELL_KEY) ?? "null") as Shell | null;
+  } catch {
+    // Without a list, the records speak for themselves.
+  }
+  const ids = shell?.projectIds ?? [...records.keys()].filter((k) => !k.startsWith("__"));
+  // What a closed tab had in flight is as good as saved.
+  const left = layPads(records, prose, (e) => !!e.owner && dead(e.owner.tab));
+
+  const pictured = (raw: string, text: Map<string, string>, pics: Map<string, string>) =>
+    mergeImages(mergeProse(JSON.parse(raw) as StoryDoc, text), pics);
+  const docs = (rec: Map<string, string>, text: Map<string, string>, pics: Map<string, string>, list: Iterable<string>) => {
+    const out = new Map<string, StoryDoc>();
+    for (const id of list) {
+      const raw = rec.get(id);
+      if (raw === undefined) continue;
+      try {
+        out.set(id, pictured(raw, text, pics));
+      } catch {
+        // A damaged record: the next load sets it aside.
+      }
+    }
+    return out;
+  };
+  const base = docs(lastProjectJson, lastProse, lastImages, lastIndex);
+  const theirs = docs(left.records, left.prose, images, ids);
+  left.both.push(...homeless(left.laidText, theirs));
+
+  // Merged with what the store holds this instant. Nothing has been moved yet:
+  // a copy this owes is saved first, and everything is read again.
+  const state = host.read();
+  const next = mergeLibrary(base, docsOfState(state), theirs, state.doc.id);
+  const made = next.made.map((m) => ({ fresh: m.copy, key: `${m.of.id}:${padHash(JSON.stringify(m.of))}` }));
+  const owed = made.filter((m) => !theirs.has(madeCopies.get(m.key)?.id ?? ""));
+  if (owed.length) {
+    for (const m of owed) {
+      const copy = madeCopies.get(m.key) ?? m.fresh;
+      madeCopies.set(m.key, copy);
+      await secure(copy);
+    }
+    return false;
+  }
+  // Already saved, and among `theirs`: the ones just made would be seconds.
+  for (const { fresh } of made) {
+    next.docs.delete(fresh.id);
+    next.dirty.delete(fresh.id);
+  }
+
+  left.commit();
+  lastProse = new Map(prose);
+  lastImages = new Map(images);
+  noteUnnamed(theirs.values());
+  for (const id of new Set([...lastProjectJson.keys(), ...ids])) {
+    const raw = records.get(id);
+    if (raw === undefined) lastProjectJson.delete(id);
+    else lastProjectJson.set(id, raw);
+  }
+  lastIndex = new Set(theirs.keys());
+  quiet = new Map();
+  seenToken = token;
+
+  if (next.changed) host.adopt(next);
+  // Where the result says what is already saved, hold it as saved.
+  for (const [id, d] of next.docs) {
+    // What came out of a closed tab's pad is not saved yet.
+    if (next.dirty.has(id) || left.applied.has(id)) continue;
+    const s = splitDoc(d);
+    // Only where it reads differently: a match is already known to be saved.
+    const hold = (kind: string, k: string, v: string, saved: Map<string, string>) => {
+      if (saved.get(k) !== v) quiet.set(kind + k, v);
+    };
+    hold("m", id, jsonOf(s.doc), lastProjectJson);
+    for (const [k, v] of s.prose) hold("p", k, v, lastProse);
+    for (const [k, v] of s.images) hold("i", k, v, lastImages);
+    lastIndex.add(id);
+  }
+  if (left.applied.size) host.touch();
+  await keepBoth(left.both, next.docs, left.prose);
+  repad();
+  if (next.clashes.length) tell({ copies: next.copies, what: next.clashes });
+  return true;
+}
+
+/**
+ * Another tab saves a new chapter's manuscript or picture a moment before the
+ * record that names it. This tab has seen the key, not the chapter, so it must
+ * not take it for one deleted here: these are never removed as stale.
+ */
+let unnamed = new Set<string>();
+
+function noteUnnamed(docs: Iterable<StoryDoc>): void {
+  const named = new Set<string>();
+  const read = new Set<string>();
+  for (const d of docs) {
+    read.add(d.id);
+    const s = splitDoc(d);
+    for (const k of s.prose.keys()) named.add(k);
+    for (const k of s.images.keys()) named.add(k);
+  }
+  unnamed = new Set([...lastProse.keys(), ...lastImages.keys()].filter((k) => read.has(projectOf(k)) && !named.has(k)));
+}
+
+/**
+ * A closed tab's record that differs from the saved one only in counts it
+ * derived holds nothing to keep: its writing is in the manuscript entries.
+ */
+function onlyCounts(pad: string, saved: string | undefined): boolean {
+  if (saved === undefined) return false;
+  const bare = (s: string) =>
+    JSON.parse(s, (k, v: unknown) => (k === "words" || k === "modifiedAt" ? undefined : v)) as unknown;
+  try {
+    return same(bare(pad), bare(saved));
+  } catch {
+    return false;
+  }
+}
+
+/** Test only: a closed tab runs nothing more. */
+export function haltForTests(): void {
+  writesArmed = false;
+  if (payloadTimer != null) clearTimeout(payloadTimer);
+  if (saveTimer != null) clearTimeout(saveTimer);
+  payloadTimer = saveTimer = null;
+}
+
+/**
+ * Two entries that would both be laid over one saved copy: whether the earlier
+ * one holds something the later doesn't. One tab's later entry replaces its own;
+ * two tabs' differing entries both have to be kept.
+ */
+function displaced(earlier: PadEntry, later: PadEntry): boolean {
+  if (earlier.value === later.value || earlier.owner?.tab === later.owner?.tab) return false;
+  return !(earlier.key.startsWith("m:") && onlyCounts(earlier.value, later.value));
+}
+
+/** Every chapter in every book and version. */
+function chapterIds(doc: StoryDoc): Set<string> {
+  const boards = [doc, ...Object.values(doc.bookData ?? {})];
+  return new Set(
+    boards.flatMap((b) => [b, ...Object.values(b.draftData ?? {})]).flatMap((v) => (v.chapters ?? []).map((c) => c.id))
+  );
+}
+
+const namedCache = new Map<string, { json: string; ids: Set<string> }>();
+
+/** Whether the saved record of its project already has this manuscript's chapter. */
+function isNamed(key: string): boolean {
+  const id = projectOf(key);
+  const json = lastProjectJson.get(id);
+  if (json === undefined) return false;
+  let hit = namedCache.get(id);
+  if (hit?.json !== json) {
+    try {
+      hit = { json, ids: chapterIds(JSON.parse(json) as StoryDoc) };
+    } catch {
+      return false;
+    }
+    namedCache.set(id, hit);
+  }
+  return hit.ids.has((JSON.parse(key) as string[])[3]);
+}
+
+/**
+ * Text laid over for a chapter no board holds (deleted in another tab while the
+ * closed one was writing in it): it would sit unseen and then be cleared.
+ */
+function homeless(entries: PadEntry[], docs: Map<string, StoryDoc>): PadEntry[] {
+  const ids = new Map<string, Set<string>>();
+  return entries.filter((e) => {
+    const id = projectOf(e.key);
+    const doc = docs.get(id);
+    if (!doc) return false;
+    let held = ids.get(id);
+    if (!held) {
+      held = chapterIds(doc);
+      ids.set(id, held);
+    }
+    return !held.has((JSON.parse(e.key) as string[])[3]);
+  });
+}
+
+/** Moved-aside entries this tab has taken in, to drop once it has saved them. */
+let takenIn: PadEntry[] = [];
+
+/**
+ * Lay crash-pad entries over the saved records and manuscripts. An entry written
+ * over a copy that has since changed is not laid over it: it comes back in
+ * `both`, to be kept beside.
+ */
+function layPads(
+  records: Map<string, string>,
+  prose: Map<string, string>,
+  wanted: (e: PadEntry) => boolean
+): {
+  records: Map<string, string>;
+  prose: Map<string, string>;
+  both: PadEntry[];
+  applied: Set<string>;
+  laidText: PadEntry[];
+  /** Takes over the entries laid. Until it runs, the pads are as they were. */
+  commit: () => void;
+} {
+  const owners = padOwners();
+  const aside = spilled();
+  const done: PadEntry[] = [];
+  const entries: PadEntry[] = [
+    ...aside,
+    ...Object.entries(readPad()).map(([key, value]) => ({ key, value, owner: owners[key] })),
+    ...Object.entries(readMapPad()).map(([id, value]) => ({ key: `m:${id}`, value, owner: owners[`m:${id}`] })),
+  ];
+  const out = { records: new Map(records), prose: new Map(prose), both: [] as PadEntry[], applied: new Set<string>(), laidText: [] as PadEntry[], commit: () => {} };
+  let taken: PadEntry[] = [];
+  let claimed: { entry: PadEntry; saved: string | undefined }[] = [];
+  const laid = new Map<string, PadEntry>();
+  for (const e of entries) {
+    if (!wanted(e)) continue;
+    const map = e.key.startsWith("m:");
+    const key = map ? e.key.slice(2) : e.key;
+    const saved = (map ? records : prose).get(key);
+    let verdict = judgePad(e, saved);
+    if (map && verdict === "both" && onlyCounts(e.value, saved)) verdict = "drop";
+    if (verdict === "apply") {
+      const earlier = laid.get(e.key);
+      if (earlier) {
+        claimed = claimed.filter((c) => c.entry !== earlier);
+        taken = taken.filter((t) => t !== earlier);
+        if (displaced(earlier, e)) out.both.push(earlier);
+      }
+      laid.set(e.key, e);
+      (map ? out.records : out.prose).set(key, e.value);
+      out.applied.add(map ? key : projectOf(key));
+      // One moved aside is finished with once it has been saved: left there, it
+      // would come back over newer text the day the saved copy matched its base.
+      if (aside.includes(e)) taken.push(e);
+      else claimed.push({ entry: e, saved });
+    } else if (verdict === "both") out.both.push(e);
+    else if (aside.includes(e)) done.push(e);
+  }
+  out.commit = () => {
+    takenIn.push(...taken);
+    claimPads(claimed);
+    dropSpilled(done);
+  };
+  out.laidText = [...laid.values()].filter((e) => !e.key.startsWith("m:"));
+  return out;
+}
+
+/**
+ * A closed tab's text that another save got in ahead of: each affected project
+ * is copied with it, so it is in Projects rather than gone.
+ */
+async function keepBoth(
+  entries: PadEntry[],
+  docs: Map<string, StoryDoc>,
+  /** Every manuscript read, including any no record names yet. */
+  text: Map<string, string>
+): Promise<void> {
+  if (entries.length === 0 || !host) return;
+  const byProject = new Map<string, PadEntry[]>();
+  for (const e of entries) {
+    const id = e.key.startsWith("m:") ? e.key.slice(2) : projectOf(e.key);
+    if (docs.has(id)) byProject.set(id, [...(byProject.get(id) ?? []), e]);
+  }
+  const copies: StoryDoc[] = [];
+  /** The entries whose text a copy now holds. Only these are ever dropped. */
+  const kept: PadEntry[] = [];
+  const holds = (doc: StoryDoc, e: PadEntry) => splitDoc(doc).prose.get(e.key) === e.value;
+  for (const [id, list] of byProject) {
+    const doc = docs.get(id)!;
+    const all = splitDoc(doc);
+    let rest = list.filter((e) => !e.key.startsWith("m:"));
+    for (const map of list.filter((e) => e.key.startsWith("m:"))) {
+      try {
+        // A chapter only the closed tab had finds its words among `text`.
+        let from = mergeProse(JSON.parse(map.value) as StoryDoc, new Map([...text, ...all.prose]));
+        from = mergeImages(mergeProse(from, new Map(rest.map((e) => [e.key, e.value]))), all.images);
+        copies.push(makeSavedCopy(from, "tabs"));
+        const placed = rest.filter((e) => holds(from, e));
+        kept.push(map, ...placed);
+        rest = rest.filter((e) => !placed.includes(e));
+      } catch {
+        // Unreadable: the manuscripts below are still kept.
+      }
+    }
+    // Text no record copy took goes beside today's, one tab's version per copy.
+    while (rest.length) {
+      const round = new Map<string, string>();
+      for (const e of rest) if (!round.has(e.key)) round.set(e.key, e.value);
+      const beside = mergeProse(doc, round);
+      const placed = rest.filter((e) => holds(beside, e));
+      if (placed.length === 0) break;
+      copies.push(makeSavedCopy(beside, "tabs"));
+      kept.push(...placed);
+      rest = rest.filter((e) => !placed.includes(e));
+    }
+    while (rest.length) {
+      const round = new Map<string, PadEntry>();
+      for (const e of rest) {
+        const chapter = (JSON.parse(e.key) as string[])[3];
+        if (!round.has(chapter)) round.set(chapter, e);
+      }
+      const lost = [...round].map(([chapter, e], i) => ({
+        id: chapter,
+        num: doc.chapters.length + i + 1,
+        title: "From a closed tab",
+        manuscript: e.value,
+      }));
+      copies.push(makeSavedCopy(normalizeDoc({ ...doc, chapters: [...doc.chapters, ...lost] }), "tabs"));
+      kept.push(...round.values());
+      rest = rest.filter((e) => ![...round.values()].includes(e));
+    }
+  }
+  if (copies.length === 0) return;
+  const state = host.read();
+  const stash = new Map(Object.entries(state.projectStash ?? {}));
+  for (const c of copies) stash.set(c.id, c);
+  host.adopt({
+    docs: new Map([[state.doc.id, state.doc], ...stash]),
+    activeId: state.doc.id,
+    changed: true,
+    dirty: new Set(),
+    copies: [],
+    made: [],
+    clashes: [],
+  });
+  // The pad entries go once the copies are on disk (the save this just queued).
+  setTimeout(() => {
+    void saveNow().then((ok) => {
+      if (!ok) return;
+      dropPadEntries(kept);
+    });
+  }, 0);
+  tell({ copies: copies.map((c) => c.projectTitle), what: [] });
+}
+
+function dropPadEntries(entries: PadEntry[]): void {
+  dropSpilled(entries);
+  const pad = readPad();
+  const maps = readMapPad();
+  const proseDone = new Map(entries.filter((e) => pad[e.key] === e.value).map((e) => [e.key, e.value]));
+  const mapsDone = new Map(
+    entries.filter((e) => e.key.startsWith("m:") && maps[e.key.slice(2)] === e.value).map((e) => [e.key.slice(2), e.value])
+  );
+  clearPad(proseDone);
+  clearMapPad(mapsDone);
+  disownPads([...proseDone.keys(), ...[...mapsDone.keys()].map((id) => `m:${id}`)]);
+}
+
+// Another tab's save is taken on screen once this one is idle.
+
+let lastInput = 0;
+let composing = false;
+let retry: ReturnType<typeof setTimeout> | null = null;
+
+function busy(): boolean {
+  if (saveTimer != null || payloadTimer != null || working > 0 || composing) return true;
+  if (Date.now() - lastInput < TYPING_MS) return true;
+  // A one-line field holds what was typed until it is left.
+  return typeof document !== "undefined" && document.activeElement?.tagName === "INPUT" && document.hasFocus();
+}
+
+/** Call when another tab may have saved. Waits while this one is hidden or in use. */
+export function otherTabSaved(): void {
+  if (retry != null) clearTimeout(retry);
+  retry = null;
+  if (!movedElsewhere()) return;
+  // A hidden tab is looked at again when it is shown.
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+  if (busy()) {
+    retry = setTimeout(otherTabSaved, 500);
+    return;
+  }
+  void queued(catchUpHere).catch(() => {});
 }
 
 if (typeof window !== "undefined") {
@@ -735,12 +1448,40 @@ if (typeof window !== "undefined") {
   window.addEventListener("beforeunload", flushSave);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") flushSave();
+    else otherTabSaved();
   });
+  window.addEventListener("storage", (e) => {
+    if (e.key === TOKEN_KEY) otherTabSaved();
+  });
+  // A tab the browser froze hears nothing while it sleeps.
+  window.addEventListener("focus", otherTabSaved);
+  window.addEventListener("pageshow", otherTabSaved);
+  const typed = () => (lastInput = Date.now());
+  document.addEventListener("input", typed, true);
+  document.addEventListener("keydown", typed, true);
+  document.addEventListener("compositionstart", () => (composing = true), true);
+  document.addEventListener("compositionend", () => (composing = false), true);
+}
+// Held for as long as this page lives, so others can tell a closed tab's pads.
+if (typeof navigator !== "undefined") {
+  void navigator.locks?.request(tabLock(TAB_ID), () => new Promise(() => {})).catch(() => {});
 }
 
 /** Force everything out now — used on blur and when leaving a chapter. */
 export function flushNow(): void {
   flushSave();
+}
+
+/** Call once the store holds what was loaded. */
+export function afterLoad(): void {
+  if (!host) return;
+  // Written down now: a tab that closes without an edit must not be the only holder.
+  if (recovered) host.touch();
+  recovered = false;
+  if (keptAside.length === 0) return;
+  const entries = keptAside;
+  keptAside = [];
+  void queued(() => keepBoth(entries, docsOfState(host!.read()), keptText)).catch(() => {});
 }
 
 // ---- Projects set aside on load ----------------------------------------------
@@ -835,10 +1576,23 @@ async function loadPayloads(): Promise<{ prose: Map<string, string>; images: Map
   const [stored, storedImages] = await Promise.all([loadAllProse(), loadAllImages()]);
   lastProse = new Map(stored);
   lastImages = new Map(storedImages);
-  const prose = new Map(stored);
-  for (const [k, v] of Object.entries(readPad())) prose.set(k, v);
-  return { prose, images: storedImages };
+  const laid = layPads(new Map(), stored, (e) => !e.key.startsWith("m:"));
+  laid.commit();
+  keptAside.push(...laid.both);
+  keptText = laid.prose;
+  laidText = laid.laidText;
+  if (laid.applied.size) recovered = true;
+  return { prose: laid.prose, images: storedImages };
 }
+
+/** Pad entries the load found it couldn't lay over the saved copy. */
+let keptAside: PadEntry[] = [];
+/** The manuscripts as that load read them, pads laid over. */
+let keptText = new Map<string, string>();
+/** Manuscript entries that load laid over. */
+let laidText: PadEntry[] = [];
+/** The load took text from a pad, which is in no record yet. */
+let recovered = false;
 
 /** The old single-blob layout — this is the load as it was before the split. */
 async function loadBlobLayout(raw: string): Promise<LoadResult> {
@@ -943,7 +1697,7 @@ async function migrateToSplit(value: Stored, raw: string): Promise<boolean> {
     for (const [id, json] of records) lastProjectJson.set(id, json);
     for (const [k, v] of prose) lastProse.set(k, v);
     for (const [k, v] of images) lastImages.set(k, v);
-    clearPad(prose.keys());
+    clearPad(prose);
 
     const shell: Shell = {
       layout: 2,
@@ -972,6 +1726,14 @@ async function migrateToSplit(value: Stored, raw: string): Promise<boolean> {
  * tombstone says the projects moved: the list is rebuilt from the records
  * rather than calling it a first launch over a library.
  */
+function isTabCopy(raw: string): boolean {
+  try {
+    return (JSON.parse(raw) as StoryDoc).savedCopy?.reason === "tabs";
+  } catch {
+    return false;
+  }
+}
+
 async function loadSplitLayout(shellRaw: string | null): Promise<LoadResult> {
   let shell: Shell | null = null;
   if (shellRaw !== null) {
@@ -1010,7 +1772,21 @@ async function loadSplitLayout(shellRaw: string | null): Promise<LoadResult> {
     shell = { layout: 2, version: 0, state: { onboarded: true }, activeProjectId: ids[0] ?? "", projectIds: ids };
   }
 
+  // A crash of the whole browser can keep a record and lose the list's mention of
+  // it. Another tab's writing kept that way is listed again.
+  const named = new Set([...shell.projectIds, ...(shell.quarantined ?? []).map((q) => q.id)]);
+  const unlisted = [...records].filter(([id, raw]) => !id.startsWith("__") && !named.has(id) && isTabCopy(raw));
+  if (unlisted.length) {
+    shell = { ...shell, projectIds: [...shell.projectIds, ...unlisted.map(([id]) => id)] };
+    try {
+      await activeAdapter.saveShell(JSON.stringify(shell));
+    } catch {
+      // Listed again at the next load.
+    }
+  }
+
   const pad = readMapPad();
+  const owners = padOwners();
   const rejoin = (d: StoryDoc): StoryDoc => mergeImages(mergeProse(d, payloads.prose), payloads.images);
   const next: Quarantined[] = [...(shell.quarantined ?? [])];
   const setAsideIds = new Set(next.map((q) => q.id));
@@ -1022,7 +1798,28 @@ async function loadSplitLayout(shellRaw: string | null): Promise<LoadResult> {
     const stored = records.get(id);
     // The pad is newer than the record when both exist: it is what was in
     // flight when the tab went away.
-    const candidates = [pad[id], stored].filter((v): v is string => typeof v === "string");
+    // Unless another tab saved over what that was written on: then keep both.
+    // An entry another tab's write moved aside counts too; the pad's own is newest.
+    let flight: PadEntry | undefined;
+    const inFlight: PadEntry[] = spilled().filter((e) => e.key === `m:${id}`);
+    if (typeof pad[id] === "string") inFlight.push({ key: `m:${id}`, value: pad[id], owner: owners[`m:${id}`] });
+    for (const entry of inFlight) {
+      let verdict = judgePad(entry, stored);
+      if (verdict === "both" && onlyCounts(entry.value, stored)) verdict = "drop";
+      if (verdict === "apply") {
+        const earlier = flight;
+        if (earlier) {
+          takenIn = takenIn.filter((t) => t !== earlier);
+          if (displaced(earlier, entry)) keptAside.push(earlier);
+        }
+        flight = entry;
+        recovered = true;
+        if (entry.value === pad[id]) claimPads([{ entry, saved: stored }]);
+        else takenIn.push(entry);
+      } else if (verdict === "both") keptAside.push(entry);
+      else if (entry.value !== pad[id]) dropSpilled([entry]);
+    }
+    const candidates = [flight?.value, stored].filter((v): v is string => typeof v === "string");
     let loaded: StoryDoc | null = null;
     for (const raw of candidates) {
       try {
@@ -1070,6 +1867,8 @@ async function loadSplitLayout(shellRaw: string | null): Promise<LoadResult> {
   const stash: Record<string, StoryDoc> = {};
   for (const [id, d] of docs) if (id !== activeId) stash[id] = d;
   lastIndex = new Set(docs.keys());
+  noteUnnamed(docs.values());
+  keptAside.push(...homeless(laidText, docs));
   lastShell = shell;
   return {
     value: {
@@ -1087,6 +1886,10 @@ async function loadSplitLayout(shellRaw: string | null): Promise<LoadResult> {
 export const zustandStorage: PersistStorage<PersistedShape> = {
   getItem: async (name: string) => {
     void name; // the adapter owns its keys; see BLOB_KEY and SHELL_KEY
+    // Anything saved from here on is news to this tab.
+    seenToken = storedToken();
+    keptAside = [];
+    recovered = false;
     try {
       // One-time cleanup: reclaim the quota eaten by the old duplicate copy.
       localStorage.removeItem(LEGACY_KEY);
@@ -1114,7 +1917,7 @@ export const zustandStorage: PersistStorage<PersistedShape> = {
       setLoadState({ kind: "ready" });
       return value;
     };
-    const settle = (r: LoadResult) => ("failure" in r ? fail(r.failure) : ready(r.value));
+    const settled = (r: LoadResult) => ("failure" in r ? fail(r.failure) : ready(r.value));
 
     // Settled once, up front, so every path below — including the failures,
     // which the reader may still choose to write over — agrees on where the
@@ -1138,7 +1941,7 @@ export const zustandStorage: PersistStorage<PersistedShape> = {
       // screen, that goes to the old blob key, which the shell outranks on every
       // later load — the library behind it is never written over.
       if (!payloadsEnabled) layout = "blob";
-      return settle(result);
+      return settled(result);
     }
 
     // Genuinely nothing stored: a first launch, and the one case that may write.
@@ -1148,6 +1951,7 @@ export const zustandStorage: PersistStorage<PersistedShape> = {
     }
 
     layout = "blob";
+    lastBlob = raw;
     const result = await loadBlobLayout(raw);
     if ("failure" in result) return fail(result.failure);
     if (result.value?.state?.doc && payloadsEnabled && (await migrateToSplit(result.value, raw))) {
