@@ -4,6 +4,7 @@ import type { Chapter, PaceCell, PaceLog, PieceKind, StoryDoc, VersionData } fro
 import { emptyStory } from "@/data/emptyStory";
 import { uid } from "@/lib/ids";
 import { partNouns } from "@/lib/piece";
+import { copyMarks } from "@/lib/proofread";
 
 /**
  * Anthologies: a standalone book whose chapters are **pieces** that keep their
@@ -302,6 +303,8 @@ export function addPace(into: PaceLog | undefined, from: PaceLog | undefined, at
  * same id as one here but different content comes in as a second record with
  * a fresh id, so neither version is lost. Its Story notes go into the piece's
  * own notes, which travel with it. Its Pace days add into the anthology's.
+ * Its proofread marks come with its prose, into every version; a place already
+ * showing in the anthology stays where it is.
  */
 export function bringIn(anth: StoryDoc, incoming: StoryDoc, section: string, at = Date.now()): StoryDoc {
   const { source } = reconcileIncoming(anth, incoming);
@@ -329,8 +332,22 @@ export function bringIn(anth: StoryDoc, incoming: StoryDoc, section: string, at 
   else delete piece.section;
   const pace = addPace(anth.pace, source.pace, at);
   const placed = mapVersions(anth, (v) => ({ ...v, chapters: insertPiece(v.chapters, piece) }));
+  let proofread = anth.proofread;
+  for (const draft of [anth.activeDraftId, ...Object.keys(anth.draftData)]) {
+    const here = new Set((draft === anth.activeDraftId ? anth : anth.draftData[draft]).chapters.map((c) => c.id));
+    proofread = copyMarks(
+      source.proofread,
+      { book: source.activeBookId, draft: source.mainDraftId },
+      proofread,
+      { book: anth.activeBookId, draft },
+      at,
+      (id) => (id === ch.id ? piece.id : null),
+      (held) => here.has(held.anchor.ch)
+    );
+  }
   return {
     ...placed,
+    ...(proofread ? { proofread } : {}),
     characters: dedupeById(anth.characters.concat(source.characters)),
     world: dedupeById(anth.world.concat(source.world)),
     assets: dedupeById(anth.assets.concat(source.assets)),
@@ -374,9 +391,19 @@ export function takeOut(anth: StoryDoc, chId: string): StoryDoc | null {
   const base = emptyStory();
   const world = anth.world.filter((w) => (ch.worldRefs ?? []).includes(w.id));
   const assetIds = new Set([...ch.refs.map((r) => r.assetId), ...world.flatMap((w) => w.refs.map((r) => r.assetId))]);
+  const view = anth.proofread?.view;
+  const proofread = copyMarks(
+    anth.proofread,
+    { book: anth.activeBookId, draft: anth.activeDraftId },
+    view ? { view } : undefined,
+    { book: base.activeBookId, draft: base.activeDraftId },
+    Date.now(),
+    (id) => (id === chId ? id : null)
+  );
   return {
     ...base,
     id: uid("story"),
+    ...(proofread ? { proofread } : {}),
     projectTitle: title,
     ...(anth.author ? { author: anth.author } : {}),
     ...(anth.authorContact ? { authorContact: anth.authorContact } : {}),

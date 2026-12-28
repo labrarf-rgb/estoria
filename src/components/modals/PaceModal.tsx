@@ -1,3 +1,4 @@
+import { proofreadOn } from "@/lib/proofread";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "@/store/useStore";
 import { Scrim, stop, CloseButton } from "@/components/ui/Overlay";
@@ -62,7 +63,7 @@ function PaceBody({ doc, close }: { doc: StoryDoc; close: () => void }) {
     askConfirm({
       message: "Mark the draft done?",
       detail:
-        "Pace stops counting words and shows how the draft went: how long it took, how often you wrote and how that compares with your goal. You can reopen it any time.",
+        "Pace stops counting words and shows how the draft went: how long it took, how often you wrote and how that compares with your goal. You can reopen it any time. Proofread mode turns on.",
       confirmLabel: "Draft done",
       onConfirm: markDraftDone,
     });
@@ -193,6 +194,7 @@ function runLength(days: number): string {
 }
 
 function Report({ report: r }: { report: DraftReport }) {
+  const proofOn = useStore((x) => proofreadOn(x.doc.proofread));
   const end = fromDayKey(r.doneOn);
   // Positive: finished after the goal pace's date, or after the due date.
   const goalGap = r.goalOn ? daysBetween(fromDayKey(r.goalOn), end) : null;
@@ -223,6 +225,7 @@ function Report({ report: r }: { report: DraftReport }) {
       <div className="text-[12.5px] text-soft">
         Started {formatDate(fromDayKey(r.startDate))}. The draft took {runLength(r.days)}.
       </div>
+      {proofOn && <div className="mt-2 text-[12.5px] text-ink">Proofread is on.</div>}
 
       {r.daysWritten > 0 ? (
         <dl className="mt-4 grid grid-cols-2 gap-3 text-[12px] sm:grid-cols-4">

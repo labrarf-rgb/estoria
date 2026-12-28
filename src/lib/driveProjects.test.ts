@@ -104,6 +104,19 @@ describe("Back up all (H11)", () => {
     expect(links.has("a") && links.has("b")).toBe(true);
   });
 
+  it("typing while a file is being created still goes up, and is agreed", async () => {
+    store.projectStash = {};
+    const create = drive.createLive.bind(drive);
+    vi.spyOn(drive, "createLive").mockImplementation(async (...args) => {
+      const id = await create(...args);
+      store.doc = project("a", "Alpha", "Typed while creating");
+      return id;
+    });
+    expect(await backUpAll(drive, () => {})).toEqual({ a: "backed-up" });
+    expect(JSON.parse(fake.named(folderId, "alpha.estoria.json")[0].content).chapters[0].title).toBe("Typed while creating");
+    expect(await pushCanonicalIfSafe(store.doc)).toBe("in-sync");
+  });
+
   it("never guesses: a name already in Drive is left for the person to pick", async () => {
     fake.put(folderId, "beta.estoria.json", JSON.stringify(project("b", "Beta", "Phone")));
     const results = await backUpAll(drive, () => {});

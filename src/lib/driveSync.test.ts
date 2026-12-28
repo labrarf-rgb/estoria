@@ -140,6 +140,7 @@ describe("once linked", () => {
     expect(res.kind).toBe("pulled");
     if (res.kind !== "pulled") return;
     // The app now works on the pulled project, under its ID.
+    res.commit();
     expect(links.get("p9")?.fileId).toBe(id);
     expect(links.has("p1")).toBe(false);
     tick();
@@ -156,6 +157,7 @@ describe("once linked", () => {
     expect(res.kind).toBe("conflict");
     if (res.kind !== "conflict") return;
     const receipt = await resolveConflict(mine, res.remote, "theirs", res.rev);
+    receipt.commit();
     expect(links.get("p9")?.fileId).toBe(id);
     tick();
     expect((await syncProject(receipt.applied!)).kind).toBe("in-sync");

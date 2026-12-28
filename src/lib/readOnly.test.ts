@@ -446,7 +446,7 @@ describe("two tabs of one browser", () => {
     tick();
     fake.writeExternally(id, JSON.stringify(theirs));
     // the other tab took it and wrote the shared note
-    setLastSynced("drive", "p1", await fingerprint(theirs));
+    setLastSynced("drive", "p1", await fingerprint(theirs), await fingerprint(theirs));
     expect(await refreshReadOnly(port)).toEqual({ kind: "pulled" });
     expect(useStore.getState().doc.chapters[0].title).toBe("Seen by the other tab first");
   });

@@ -27,6 +27,8 @@ import {
   type ConnType,
   type GrownInto,
   type PaceLog,
+  type ProofAnchor,
+  type ProofLog,
   type PaceSettings,
   type PageSetup,
   type PieceKind,
@@ -88,7 +90,6 @@ import {
   deviceId,
   draftDoneOn,
   dropTyping,
-  keepPaceHistory,
   markDraftDone,
   noteTyping,
   reopenDraft,
@@ -97,6 +98,24 @@ import {
   unionPace,
   withSettings,
 } from "@/lib/paceLog";
+import {
+  addFlag,
+  copyMarks,
+  dropProofBursts,
+  endProofBurst,
+  noteProofBurst,
+  proofBurst,
+  keepRecords,
+  refreshAnchors,
+  removeFlag,
+  removePlace,
+  sameProofread,
+  setPlace,
+  setProofreadOn,
+  spotAt,
+  unionProofread,
+  type ProofSpot,
+} from "@/lib/proofread";
 import { toDayKey } from "@/lib/pace/dates";
 import { sampleStory } from "@/data/sampleStory";
 import { emptyStory } from "@/data/emptyStory";
@@ -341,6 +360,8 @@ interface UiState {
   addPieceDialog: { section: string } | null;
   /** The piece whose "Make its own project" dialog is open. Transient. */
   takeOutDialog: string | null;
+  /** A mark picked in the footer, for the editor to land on. View state only. */
+  proofJump: { chId: string; anchor: ProofAnchor } | null;
 }
 
 /** The three change-of-form dialogs. See `components/modals/FormChangeModal.tsx`. */
@@ -561,6 +582,19 @@ interface StoreState extends UiState {
   // ---- Pace (lib/paceLog.ts) ----
   /** Fold another copy's Pace log into this project's, cell by cell, without reloading anything. */
   mergePace: (pace: PaceLog | undefined) => void;
+  /** Fold another copy's proofread marks in (`mergePace`'s twin). */
+  mergeProofread: (log: ProofLog | undefined) => void;
+  openProofMark: (anchor: ProofAnchor) => void;
+  /** The File switch. Off hides marks and keeps them. */
+  setProofreadOn: (on: boolean) => void;
+  /** "My place": block `pos` of a chapter, one per book and version. */
+  setProofPlace: (chId: string, pos: number) => void;
+  removeProofPlace: () => void;
+  /** "Come back to this". */
+  addProofFlag: (chId: string, pos: number) => void;
+  removeProofFlag: (id: string) => void;
+  /** Typing has settled in `chId`: move its marks' anchors to the prose as it reads now. */
+  refreshProofAnchors: (chId: string) => void;
   setPaceSettings: (settings: Omit<PaceSettings, "at">) => void;
   /** Declare the draft finished today: typing stops booking and Pace shows the run. */
   markDraftDone: () => void;
@@ -838,6 +872,25 @@ const prunedState = (s: StoreState): Partial<StoreState> | null => {
   };
 };
 
+/** The proofread spot at block `pos` of a chapter in the working set, or null. */
+function spotIn(doc: StoryDoc, chId: string, pos: number): ProofSpot | null {
+  const text = doc.chapters.find((c) => c.id === chId)?.manuscript;
+  return text === undefined ? null : spotAt(chId, text, pos);
+}
+
+/** The record with `chId`'s anchors moved to its prose as it reads now; ends that chapter's burst. */
+function settledProof(doc: StoryDoc, chId: string): ProofLog | undefined {
+  const text = doc.chapters.find((c) => c.id === chId)?.manuscript;
+  if (text === undefined) return doc.proofread;
+  const before = proofBurst(doc, chId);
+  if (!isReadOnly()) endProofBurst(doc, chId);
+  return refreshAnchors(doc.proofread, doc.activeBookId, doc.activeDraftId, chId, text, Date.now(), before);
+}
+
+/** The state patch for a changed proofread record; nothing when it did not change. */
+const withProof = (doc: StoryDoc, proofread: ProofLog | undefined) =>
+  proofread === doc.proofread ? {} : { doc: { ...doc, proofread } };
+
 /** Snapshot the active book's full board (all versions) for stashing in `bookData`. */
 const stashActiveBook = (doc: StoryDoc): BookData => ({
   chapters: doc.chapters,
@@ -1054,6 +1107,7 @@ const initialUi: UiState = {
   savedNotice: null,
   pendingSections: [],
   addPieceDialog: null,
+  proofJump: null,
   takeOutDialog: null,
   formDialog: null,
 };
@@ -1343,6 +1397,7 @@ export const useStore = create<StoreState>()(
       openDoc: (incoming) =>
         set((s) => {
           dropTyping();
+          dropProofBursts();
           // Stash the current project, then make the incoming one active.
           // Give it a fresh id if it would collide with an existing project.
           const stash = { ...s.projectStash, [s.doc.id]: s.doc };
@@ -1429,8 +1484,25 @@ export const useStore = create<StoreState>()(
             };
           });
 
+          // Proofread marks follow each moved book, version by version.
+          let proofread = target.proofread;
+          if (!proofread?.view && source.proofread?.view) proofread = { ...proofread, view: source.proofread.view };
+          sourceBooks.forEach(({ meta, data }, i) => {
+            const drafts = new Set([data.activeDraftId ?? MAIN_DRAFT_ID, ...Object.keys(data.draftData ?? {})]);
+            for (const draft of drafts) {
+              proofread = copyMarks(
+                source.proofread,
+                { book: meta.id, draft },
+                proofread,
+                { book: addedMetas[i].id, draft },
+                Date.now()
+              );
+            }
+          });
+
           const mergedTarget: StoryDoc = {
             ...target,
+            ...(proofread ? { proofread } : {}),
             seriesMode: true,
             books: target.books.concat(addedMetas),
             bookData: newBookData,
@@ -2249,6 +2321,7 @@ export const useStore = create<StoreState>()(
           const c = before.chapters.find((x) => x.id === chId);
           return c?.manuscript === undefined ? 0 : c.words;
         });
+        noteProofBurst(before, chId, before.chapters.find((x) => x.id === chId)?.manuscript ?? "");
         set((s) => ({
           doc: {
             ...s.doc,
@@ -2275,11 +2348,14 @@ export const useStore = create<StoreState>()(
           // not booked: Ray chose to pause the log until the draft is reopened.
           const settled = next.manuscript !== undefined ? settleTyping(s.doc, chId, next.words) : null;
           const delta = draftDoneOn(s.doc.pace) ? null : settled;
-          if (next === c && !delta) return {};
+          // The same settling moves the chapter's proofread anchors.
+          const proofread = settledProof(s.doc, chId);
+          if (next === c && !delta && proofread === s.doc.proofread) return {};
           const now = new Date();
           return {
             doc: {
               ...s.doc,
+              ...(proofread !== s.doc.proofread ? { proofread } : {}),
               chapters: next === c ? s.doc.chapters : s.doc.chapters.map((x) => (x.id === chId ? next : x)),
               ...(delta ? { pace: addWords(s.doc.pace, deviceId(), toDayKey(now), delta, now.getTime()) } : {}),
             },
@@ -2289,6 +2365,7 @@ export const useStore = create<StoreState>()(
       pullManuscriptFrom: (chId, fromDraftId) =>
         set((s) => {
           dropTyping();
+          dropProofBursts();
           // Chapter ids survive a fork, so the same chapter is findable in every
           // version without any matching heuristic.
           const src = s.doc.draftData[fromDraftId]?.chapters.find((c) => c.id === chId);
@@ -2319,6 +2396,7 @@ export const useStore = create<StoreState>()(
       undoManuscript: () =>
         set((s) => {
           dropTyping();
+          dropProofBursts();
           const u = s.manuscriptUndo;
           if (!u) return {};
           return {
@@ -2534,9 +2612,9 @@ export const useStore = create<StoreState>()(
       // file's counts were written by whatever wrote the file — another device,
       // the Android app, a hand edit — against prose this app is about to show.
       //
-      // `keepPaceHistory`: whatever arrives can add Pace history but never take
-      // it away (`PaceLog` is grow-only), so an older app that dropped the log,
-      // or a backup from before some days, cannot erase them.
+      // `keepRecords`: whatever arrives can add Pace history and proofread marks
+      // but never take them away, so an older app that dropped them, or a backup
+      // from before, cannot erase them.
       mergePace: (pace) =>
         set((s) => {
           const merged = unionPace(s.doc.pace, pace);
@@ -2549,17 +2627,56 @@ export const useStore = create<StoreState>()(
       markDraftDone: () =>
         set((s) => {
           const now = new Date();
-          return { doc: { ...s.doc, pace: markDraftDone(s.doc, toDayKey(now), now.getTime()) } };
+          // Draft done turns Proofread on; reopening leaves it as it is.
+          const proofread = setProofreadOn(s.doc.proofread, true, now.getTime());
+          return { doc: { ...s.doc, pace: markDraftDone(s.doc, toDayKey(now), now.getTime()), proofread } };
         }),
 
       reopenDraft: () => set((s) => ({ doc: { ...s.doc, pace: reopenDraft(s.doc.pace, Date.now()) } })),
+
+      mergeProofread: (log) =>
+        set((s) => {
+          const merged = unionProofread(s.doc.proofread, log);
+          return sameProofread(merged, s.doc.proofread) ? {} : { doc: { ...s.doc, proofread: merged } };
+        }),
+
+      // Each of these goes through the guarded `set`, so Read only drops them.
+      setProofreadOn: (on) => set((s) => withProof(s.doc, setProofreadOn(s.doc.proofread, on, Date.now()))),
+
+      setProofPlace: (chId, pos) =>
+        set((s) => {
+          const spot = spotIn(s.doc, chId, pos);
+          if (!spot) return {};
+          // Settled first, so an open burst can't carry the new mark off later.
+          const settled = settledProof(s.doc, chId);
+          return withProof(s.doc, setPlace(settled, s.doc.activeBookId, s.doc.activeDraftId, spot, Date.now()));
+        }),
+
+      removeProofPlace: () =>
+        set((s) =>
+          withProof(s.doc, removePlace(s.doc.proofread, s.doc.activeBookId, s.doc.activeDraftId, Date.now()))
+        ),
+
+      addProofFlag: (chId, pos) =>
+        set((s) => {
+          const spot = spotIn(s.doc, chId, pos);
+          if (!spot) return {};
+          const { activeBookId, activeDraftId } = s.doc;
+          const settled = settledProof(s.doc, chId);
+          return withProof(s.doc, addFlag(settled, uid("pf"), activeBookId, activeDraftId, spot, Date.now()));
+        }),
+
+      removeProofFlag: (id) => set((s) => withProof(s.doc, removeFlag(s.doc.proofread, id, Date.now()))),
+
+      refreshProofAnchors: (chId) => set((s) => withProof(s.doc, settledProof(s.doc, chId))),
 
       replaceDoc: (doc) => {
         // A pulled document may carry titles typed elsewhere.
         forgetFilledTitles();
         dropTyping();
+        dropProofBursts();
         set((s) => ({
-          doc: reconcileWords(withMainDraft({ ...keepPaceHistory(doc, s.doc), schemaVersion: SCHEMA_VERSION })),
+          doc: reconcileWords(withMainDraft({ ...keepRecords(doc, s.doc), schemaVersion: SCHEMA_VERSION })),
           view: "board",
           arrangeN: 0,
           openCh: null,
@@ -2574,9 +2691,10 @@ export const useStore = create<StoreState>()(
       // that chapter still exists, because it runs on every window focus.
       applyRemoteDoc: (doc) => {
         dropTyping();
+        dropProofBursts();
         whileApplyingRemote(() =>
           set((s) => {
-            const next = reconcileWords(withMainDraft({ ...keepPaceHistory(doc, s.doc), schemaVersion: SCHEMA_VERSION }));
+            const next = reconcileWords(withMainDraft({ ...keepRecords(doc, s.doc), schemaVersion: SCHEMA_VERSION }));
             const stay = s.openCh !== null && next.chapters.some((c) => c.id === s.openCh);
             return {
               doc: next,
@@ -3102,9 +3220,16 @@ export const useStore = create<StoreState>()(
           // only ever planned.
           const chapters =
             opts?.copyProse === false ? fork.chapters.map(withoutProse) : fork.chapters;
+          // Proofread marks go with the prose they point into, or not at all.
+          const scope = { book: s.doc.activeBookId, draft: s.doc.activeDraftId };
+          const proofread =
+            opts?.copyProse === false
+              ? s.doc.proofread
+              : copyMarks(s.doc.proofread, scope, s.doc.proofread, { ...scope, draft: id }, Date.now());
           return {
             doc: {
               ...s.doc,
+              ...(proofread ? { proofread } : {}),
               drafts: s.doc.drafts.concat({ id, name: name || `Version ${n}` }),
               activeDraftId: id,
               // The fork becomes the active board; the old active version keeps
@@ -3210,7 +3335,7 @@ export const useStore = create<StoreState>()(
           // Read only: opening is view state. Seeding a stored scene layout
           // would write `doc` (dropped by the guard, so the chapter wouldn't
           // open), and the map lays itself out from the width anyway.
-          if (isReadOnly()) return { openCh: id, sceneArrangeN: 0 };
+          if (isReadOnly()) return { openCh: id, sceneArrangeN: 0, proofJump: null };
           // Lay out whichever of the two canvas sizes has no usable layout yet
           // (a pre-v6 chapter has only the expanded one; a brand-new chapter has
           // neither), estimating each mode's visible width so it fills the space
@@ -3225,6 +3350,7 @@ export const useStore = create<StoreState>()(
           return {
             openCh: id,
             sceneArrangeN: 0,
+            proofJump: null,
             doc: {
               ...s.doc,
               chapters: s.doc.chapters.map((c) => {
@@ -3254,6 +3380,10 @@ export const useStore = create<StoreState>()(
         set({ chapterMode: "map", focusScene: { chapterId: id, index } });
       },
       clearFocusScene: () => set({ focusScene: null }),
+      openProofMark: (anchor) => {
+        useStore.getState().openChapter(anchor.ch);
+        set({ chapterMode: "manuscript", proofJump: { chId: anchor.ch, anchor } });
+      },
       // Jumping to a pin can cross a book and a version boundary, so it reuses
       // `switchBook`/`setActiveDraft` rather than reaching into the doc — those
       // are the actions that stash the board being left behind. Panels close

@@ -1,3 +1,5 @@
+import { commitHeldText, resolveAndApply, syncAndApply, type SyncPort } from "@/lib/syncApply";
+import { FooterMarks } from "@/components/proof/FooterMarks";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "@/store/useStore";
 import { partNouns } from "@/lib/piece";
@@ -5,15 +7,15 @@ import { onDayChange, projectTarget, projectWords, toPaceProject, wordsToday } f
 import { outlook } from "@/lib/pace/pace";
 import { fromDayKey, toDayKey } from "@/lib/pace/dates";
 import { formatDate } from "@/lib/pace/format";
+import { useHydrated } from "@/store/hydration";
 import { getSaveStatus, onSaveStatus, type SaveStatus } from "@/store/persistence";
 import { chooseBackupFolder, getBackupDirName, isBackupPickerSupported } from "@/lib/backup";
 import {
   checkRemoteChanged,
   getLocalEditedAt,
+  holdsAgreed,
   pushCanonicalIfSafe,
   recordLocalEdit,
-  resolveConflict,
-  syncProject,
   type Resolution,
 } from "@/lib/sync";
 import { SyncConflictModal, type SyncConflict } from "@/components/modals/SyncConflictModal";
@@ -150,6 +152,16 @@ export function Footer() {
   const view = useStore((s) => s.view);
   const replaceDoc = useStore((s) => s.replaceDoc);
   const mergePace = useStore((s) => s.mergePace);
+  const mergeProofread = useStore((s) => s.mergeProofread);
+  const syncPort: SyncPort = {
+    flush: commitHeldText,
+    getDoc: () => useStore.getState().doc,
+    applyPulled: replaceDoc,
+    foldRecords: (from) => {
+      mergePace(from.pace);
+      mergeProofread(from.proofread);
+    },
+  };
   // Read only: this window views the project; it never edits or writes to the file.
   const readOnly = useReadOnly();
   // Real persistence status from the storage layer — not a guess from state
@@ -179,6 +191,11 @@ export function Footer() {
   const syncVisible = pickerSupported || driveHere;
   const askConfirm = useStore((s) => s.askConfirm);
   const docId = useStore((s) => s.doc.id);
+  // As a project is loaded or opened, before anything is typed into it.
+  const hydrated = useHydrated();
+  useEffect(() => {
+    if (hydrated) void holdsAgreed(useStore.getState().doc);
+  }, [docId, hydrated]);
   const [linkFor, setLinkFor] = useState<string | null>(null);
   // Re-render each minute so "backed up · N min ago" stays true.
   const [, setMinute] = useState(0);
@@ -261,6 +278,18 @@ export function Footer() {
     doneTimer.current = setTimeout(() => setSyncState("idle"), 2600);
   };
 
+  /** A Sync that ended without loading anything, said plainly. */
+  const syncStopped = (why: "switched" | "still-changing") => {
+    setSyncState("idle");
+    setMsg({
+      text:
+        why === "switched"
+          ? "You switched projects, so nothing was loaded."
+          : "Not synced: the project kept changing. Pause typing and press Sync again.",
+      error: true,
+    });
+  };
+
   /** Read only's "Sync": pull the file's latest copy, never write anything. */
   const runRefresh = async () => {
     if (syncState === "busy") return;
@@ -283,24 +312,21 @@ export function Footer() {
     }
   };
 
-  const runSync = async () => {
+  /** Runs a Sync. True when it ended with the conflict dialog open. */
+  const runSync = async (): Promise<boolean | void> => {
     if (isReadOnly()) return runRefresh();
     if (syncState === "busy") return;
     setSyncState("busy");
     setMsg(null);
     try {
-      // The doc the compare was run against. A conflict's diff — and any merge
-      // built from it — has to be applied to this exact snapshot, not to
-      // whatever the store holds by the time the user decides.
-      let compared = useStore.getState().doc;
-      let res = await syncProject(compared);
-      if (res.kind === "no-folder" && driveHere && chosenTarget() !== "folder") {
+      let run = await syncAndApply(syncPort);
+      if (run.kind === "done" && run.res.kind === "no-folder" && driveHere && chosenTarget() !== "folder") {
         // Drive is on for this device: choose where to back up first.
         setSyncState("idle");
         openDriveChooser();
         return;
       }
-      if (res.kind === "no-folder") {
+      if (run.kind === "done" && run.res.kind === "no-folder") {
         // First run (or lost permission): pick the Estoria folder, then retry.
         const name = await chooseBackupFolder();
         if (!name) {
@@ -309,87 +335,119 @@ export function Footer() {
           return;
         }
         setDirName(name);
-        compared = useStore.getState().doc;
-        res = await syncProject(compared);
+        run = await syncAndApply(syncPort);
       }
-      switch (res.kind) {
-        case "no-folder":
-          setSyncState("idle");
-          setMsg({ text: "Estoria wasn't allowed to use that folder.", error: true });
+      return await showRun(run);
+    } catch (e) {
+      syncFailed(e);
+    }
+  };
+
+  const syncFailed = (e: unknown) => {
+    setSyncState("idle");
+    setMsg({
+      text: e instanceof Error ? e.message : "Sync failed. Nothing was changed.",
+      error: true,
+    });
+  };
+
+  /** Say how a Sync ended. True when that is the conflict dialog. */
+  const showRun = async (run: Awaited<ReturnType<typeof syncAndApply>>): Promise<boolean | void> => {
+    if (run.kind !== "done") return syncStopped(run.kind);
+    // The doc the compare was run against. A conflict's diff, and any merge
+    // built from it, has to be applied to this exact snapshot.
+    const { res, compared } = run;
+    switch (res.kind) {
+      case "no-folder":
+        setSyncState("idle");
+        setMsg({ text: "Estoria wasn't allowed to use that folder.", error: true });
+        return;
+      case "created":
+        syncDone(`Sync file created · ${res.fileName} · backup saved (${res.backup.kept} kept)`);
+        return;
+      case "in-sync":
+        syncDone(`Already in sync · backup saved (${res.backup.kept} kept)`);
+        return;
+      case "pushed":
+        syncDone(
+          `Synced · changes written to ${driveMode ? "Drive" : "file"} · backup saved (${res.backup.kept} kept)`
+        );
+        return;
+      case "pulled":
+        if (res.recordsOnly) {
+          syncDone(`Synced · marks and word log combined · backup saved (${res.backup.kept} kept)`);
           return;
-        case "created":
-          syncDone(`Sync file created · ${res.fileName} · backup saved (${res.backup.kept} kept)`);
-          return;
-        case "in-sync":
-          syncDone(`Already in sync · backup saved (${res.backup.kept} kept)`);
-          return;
-        case "pushed":
-          syncDone(
-            `Synced · changes written to ${driveMode ? "Drive" : "file"} · backup saved (${res.backup.kept} kept)`
-          );
-          return;
-        case "pulled":
-          replaceDoc(res.doc);
-          syncDone(
-            `Synced · loaded newer changes from ${driveMode ? "Drive" : "file"} · ` +
-              `your previous version and a backup saved (${res.backup.kept} kept)`
-          );
-          return;
-        case "account-changed": {
-          // Drive (H16): don't split work across two Drives without asking.
-          setSyncState("idle");
-          setMirror("account-changed");
-          const { from, to } = res;
-          askConfirm({
-            message: "This project was backed up to a different Google account",
-            detail:
-              `Its last backup went to ${from}. You're connected as ${to}. Continue with ${to}? ` +
-              `You'll pick or create its file in ${to}'s Drive. Nothing is deleted from ${from}.`,
-            confirmLabel: `Continue with ${to}`,
-            onConfirm: () => {
-              driveSyncFolder()?.unlink(useStore.getState().doc.id);
-              void runSync();
-            },
+        }
+        syncDone(
+          `Synced · loaded newer changes from ${driveMode ? "Drive" : "file"} · ` +
+            `your previous version and a backup saved (${res.backup.kept} kept)`
+        );
+        return;
+      case "account-changed": {
+        // Drive (H16): don't split work across two Drives without asking.
+        setSyncState("idle");
+        setMirror("account-changed");
+        const { from, to } = res;
+        askConfirm({
+          message: "This project was backed up to a different Google account",
+          detail:
+            `Its last backup went to ${from}. You're connected as ${to}. Continue with ${to}? ` +
+            `You'll pick or create its file in ${to}'s Drive. Nothing is deleted from ${from}.`,
+          confirmLabel: `Continue with ${to}`,
+          onConfirm: () => {
+            driveSyncFolder()?.unlink(compared.id);
+            void runSync();
+          },
+        });
+        return;
+      }
+      case "needs-link":
+        // Drive (H2b): never create the project's file unasked. Picking or
+        // creating needs Drive, so sign-in has to work first.
+        setSyncState("idle");
+        setMirror("unlinked");
+        try {
+          await driveAuth.getAccessToken();
+        } catch (e) {
+          setMsg({
+            text: e instanceof Error && e.name === "DriveReconnectError" ? "Reconnect Google Drive first." : (e as Error).message,
+            error: true,
           });
           return;
         }
-        case "needs-link":
-          // Drive (H2b): never create the project's file unasked. Picking or
-          // creating needs Drive, so sign-in has to work first.
-          setSyncState("idle");
-          setMirror("unlinked");
-          try {
-            await driveAuth.getAccessToken();
-          } catch (e) {
-            setMsg({
-              text: e instanceof Error && e.name === "DriveReconnectError" ? "Reconnect Google Drive first." : (e as Error).message,
-              error: true,
-            });
-            return;
-          }
-          setLinkFor(res.fileName);
-          return;
-        case "conflict":
-          setSyncState("idle");
-          setMirror("behind");
-          setConflict({ ...res, local: compared });
-          return;
-      }
-    } catch (e) {
-      setSyncState("idle");
-      setMsg({
-        text: e instanceof Error ? e.message : "Sync failed. Nothing was changed.",
-        error: true,
-      });
+        setLinkFor(res.fileName);
+        return;
+      case "conflict":
+        setSyncState("idle");
+        setMirror("behind");
+        setConflict({ ...res, local: compared });
+        return true;
     }
   };
 
   const resolveSyncConflict = async (keep: Resolution) => {
     if (!conflict) return;
     try {
-      const res = await resolveConflict(useStore.getState().doc, conflict.remote, keep, conflict.rev);
-      if (res.applied) replaceDoc(res.applied);
-      else if (res.pace) mergePace(res.pace);
+      const run = await resolveAndApply(syncPort, conflict, keep);
+      if (run.kind !== "done") {
+        setConflict(null);
+        if (run.kind === "switched") return syncStopped("switched");
+        // Compare again with what is here now. If that needs no choice, its
+        // own message stands.
+        const asks = run.kind === "file-changed" ? await showRun(run.again) : await runSync();
+        if (!asks) return;
+        setMsg({
+          text:
+            run.kind === "file-changed"
+              ? "The file changed while you were choosing, so nothing was written. Choose again."
+              : run.kind === "changed"
+                ? "The project changed, so nothing was merged. Choose again."
+                : "Your choice reached the file, but the project changed meanwhile, so it wasn't loaded here.",
+          error: true,
+        });
+        return;
+      }
+      const res = run.res;
       setConflict(null);
       const copies = res.conflictFileNames.join(" and ");
       // syncDone marks Drive as holding the result.
@@ -429,7 +487,17 @@ export function Footer() {
       pending = false;
       lastPush = Date.now();
       const doc = useStore.getState().doc;
-      void pushCanonicalIfSafe(doc).then(async (r) => {
+      // Records the file gained elsewhere, taken in while this project is still the open one.
+      const fold = (from: Pick<StoryDoc, "pace" | "proofread">) => {
+        if (useStore.getState().doc.id !== doc.id || isReadOnly()) return false;
+        syncPort.foldRecords(from);
+        return true;
+      };
+      const open = () => {
+        const now = useStore.getState().doc;
+        return now.id === doc.id ? now : null;
+      };
+      void pushCanonicalIfSafe(open, fold).then(async (r) => {
         if (stopped) return;
         // A new project the person asked to back up: make its file now, if its name is free.
         if (r === "unlinked" && wantsDriveBackup(doc.id)) {
@@ -610,7 +678,7 @@ export function Footer() {
       : "Click a chapter to map its scenes · drag to rearrange · scroll to zoom";
 
   return (
-    <div className="scene-bar scene-hide-under-modal flex items-center gap-3 border-t border-rule bg-panel px-4 py-[6px] text-[11px] font-medium text-faint">
+    <div className="scene-bar scene-hide-under-modal flex flex-wrap items-center gap-x-3 gap-y-[6px] sm:flex-nowrap border-t border-rule bg-panel px-4 py-[6px] text-[11px] font-medium text-faint">
       {readOnly && (
         // The switch lives in Settings ("This browser"); this label opens it there.
         <button
@@ -623,7 +691,7 @@ export function Footer() {
         </button>
       )}
       <span
-        className="flex min-w-0 shrink items-center gap-[6px]"
+        className="flex min-w-0 shrink-[99] items-center gap-[6px]"
         style={
           failed || driveWarn || storageFull
             ? { color: "var(--but)" }
@@ -640,6 +708,8 @@ export function Footer() {
           {saveText}
         </span>
       </span>
+
+      <FooterMarks />
 
       {/* Cross-app Sync with the Estoria folder (shared with the Android app) */}
       {syncVisible && (

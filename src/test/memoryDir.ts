@@ -21,6 +21,8 @@ export class MemoryDir {
   gone = false;
   /** Yield to the event loop inside reads, so unserialized callers would interleave. */
   slowReads = false;
+  /** Run on every read, to stand in for something that happens while a Sync waits. */
+  onRead: ((name: string) => void) | null = null;
   private barrier: { waiting: number; size: number; release: () => void; done: Promise<void> } | null = null;
 
   /**
@@ -70,6 +72,7 @@ export class MemoryDir {
           await b.done;
         }
         this.log.push(`read:${name}`);
+        this.onRead?.(name);
         return { lastModified: f.lastModified, text: async () => f.text };
       },
       createWritable: async () => {

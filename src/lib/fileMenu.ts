@@ -21,6 +21,7 @@ export type FileItemId =
   | "save"
   | "backups"
   | "pace"
+  | "proofread"
   | "author";
 
 /** The submenus that open in place: "Change form" and "Import and save". */
@@ -66,6 +67,7 @@ export function fileMenuRows(
     ...group("files", files),
     sep,
     item("pace"),
+    item("proofread"),
     sep,
     item("author"),
   ];

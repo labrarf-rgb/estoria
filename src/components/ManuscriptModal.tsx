@@ -1,11 +1,15 @@
 import { RoleBadge, keepRoleTitle } from "@/components/ui/RoleBadge";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "@/store/useStore";
 import { flushNow } from "@/store/persistence";
 import { Scrim, stop, CloseButton } from "@/components/ui/Overlay";
 import { ChapterMetaRow, ChapterModeTabs } from "@/components/ChapterMeta";
 import { countWords, scanBlocks, shortCount } from "@/lib/manuscript";
-import { ProseChapter, PageMarkerFace } from "@/components/ProsePane";
+import { ProseChapter } from "@/components/ProsePane";
+import { EditLayer, lineTop } from "@/components/proof/EditLayer";
+import { chapterMarks, toggleMark } from "@/components/proof/marks";
+import { findSpot, proofMarks, proofreadOn } from "@/lib/proofread";
+import { isReadOnly } from "@/lib/readOnly";
 import { Slot, useCountUnit, useSettled } from "@/components/ui/CountSwap";
 import {
   bookPages,
@@ -15,9 +19,8 @@ import {
   pagesBefore,
   shownPage,
   uncountedHeading,
-  type PageMark,
 } from "@/lib/pages";
-import type { Chapter } from "@/types";
+import type { Chapter, ProofAnchor } from "@/types";
 import { isAnthology, pieceLineBreaks, pieceNouns } from "@/lib/anthology";
 import type { ReactNode } from "react";
 
@@ -226,8 +229,29 @@ export function ManuscriptModal({ ch, page = false }: { ch: Chapter; page?: bool
    * prev/next arrows keep the caret where it is wanted, and per view so
    * switching back from View is not a dead end.
    */
+  //
+  // Except with Proofread on, where a flag or the place picked in the footer,
+  // or otherwise the place if this chapter holds it, is where to land.
+  const jump = useStore((s) => s.proofJump);
+  const proofOn = useStore((s) => proofreadOn(s.doc.proofread));
+  const [flash, setFlash] = useState<{ pos: number } | null>(null);
+  // A footer jump counts once: after a change of view or chapter it is spent, or
+  // it would keep pulling back to a paragraph the writer has moved on from.
+  const used = useRef({ jump, where: "", spent: false });
   useEffect(() => {
-    if (view !== "edit") return;
+    setFlash(null);
+    const value = useStore.getState().doc.chapters.find((c) => c.id === ch.id)?.manuscript ?? "";
+    const where = `${ch.id} ${view}`;
+    if (used.current.jump !== jump || !used.current.where) used.current = { jump, where, spent: false };
+    else if (used.current.where !== where) used.current.spent = true;
+    const landing = landingSpot(ch.id, value, used.current.spent ? null : jump);
+    if (view !== "edit") {
+      if (landing !== null) {
+        readRef.current?.querySelector(`[data-block="${landing}"]`)?.scrollIntoView({ block: "center" });
+        setFlash({ pos: landing });
+      }
+      return;
+    }
     const ta = taRef.current;
     if (!ta) return;
     ta.focus();
@@ -235,9 +259,27 @@ export function ManuscriptModal({ ch, page = false }: { ch: Chapter; page?: bool
     // textarea mounts with the chapter's prose, and the end is wherever that
     // ends. Setting the selection alone does not always scroll the caret into
     // view, so the scroll is explicit.
-    ta.setSelectionRange(ta.value.length, ta.value.length);
-    ta.scrollTop = ta.scrollHeight;
-  }, [ch.id, view]);
+    if (landing === null) {
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+      ta.scrollTop = ta.scrollHeight;
+      return;
+    }
+    const start = scanBlocks(ta.value)[landing].start;
+    ta.setSelectionRange(start, start);
+    ta.scrollTop = lineTop(ta, start) - ta.clientHeight / 3;
+    setFlash({ pos: landing });
+  }, [ch.id, view, jump]);
+
+  /** Cmd/Ctrl+Enter marks my place on the paragraph holding the cursor; with Shift, a flag. */
+  const onMarkKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || !proofOn || isReadOnly()) return;
+    e.preventDefault();
+    const at = e.currentTarget.selectionStart;
+    const blocks = scanBlocks(e.currentTarget.value);
+    let pos = blocks.length - 1;
+    while (pos > 0 && blocks[pos].start > at) pos--;
+    if (pos >= 0) toggleMark(e.shiftKey ? "flag" : "place", ch.id, pos);
+  };
 
   /**
    * `Cmd+S` does not save — saving is automatic — but it must not do *nothing*
@@ -397,7 +439,7 @@ export function ManuscriptModal({ ch, page = false }: { ch: Chapter; page?: bool
                 onScroll={layout ? onReadScroll : undefined}
                 className="min-h-0 flex-1 overflow-y-auto px-[clamp(20px,4%,56px)] py-[26px]"
               >
-                <ProseChapter ch={ch} maxWidth={page ? 720 : "none"} markers={markers} pageOffset={offset} />
+                <ProseChapter ch={ch} maxWidth={page ? 720 : "none"} markers={markers} pageOffset={offset} proof flash={flash} />
               </div>
             ) : (
               // A box for the page markers to sit in behind the textarea, which
@@ -407,6 +449,7 @@ export function ManuscriptModal({ ch, page = false }: { ch: Chapter; page?: bool
                 ref={taRef}
                 value={text}
                 onChange={(e) => setManuscript(ch.id, e.target.value)}
+                onKeyDown={onMarkKey}
                 // Write-through on blur. The prose debounce is short, but "I
                 // stopped typing and clicked away" is the moment a writer
                 // assumes their words are safe, and it costs nothing to make
@@ -423,8 +466,15 @@ export function ManuscriptModal({ ch, page = false }: { ch: Chapter; page?: bool
               {/* After the textarea, so its ref is attached before the layer's
                   layout effect reads it (refs attach in tree order). Stacked
                   behind it by z-index. */}
-              {layout && markers && (
-                <EditPageMarkers taRef={taRef} text={text} markers={markers} offset={offset} />
+              {((layout && markers) || proofOn) && (
+                <EditLayer
+                  taRef={taRef}
+                  ch={ch}
+                  text={text}
+                  markers={layout ? markers : undefined}
+                  offset={offset}
+                  flash={flash}
+                />
               )}
               </div>
             )}
@@ -480,160 +530,18 @@ export function ManuscriptModal({ ch, page = false }: { ch: Chapter; page?: bool
   );
 }
 
-/**
- * Page markers in Edit: the same hairline and "p. N" as View, in the blank line
- * between two paragraphs, drawn on a layer behind the textarea (which is
- * transparent, so the layer shows through, and stays the real input: caret,
- * selection, spellcheck and IME are untouched).
- *
- * A textarea can't hold markup, so a hidden **mirror** lays the same text out
- * with the textarea's own computed typography and width; an empty span at each
- * marked paragraph's start gives that line's top. The layer moves with the
- * textarea's scroll by one transform. Re-measured off the keystroke path
- * (150ms after typing stops), on resize (the rail folding, the window), and
- * once the fonts have loaded. A drift check compares the mirror's height with
- * the textarea's and measures again on the next frame if they disagree.
- * (docs/pagecount/mockup/NOTES.md, "Inline markers over a textarea".)
- */
-function EditPageMarkers({
-  taRef,
-  text,
-  markers,
-  offset,
-}: {
-  taRef: React.RefObject<HTMLTextAreaElement | null>;
-  text: string;
-  markers: Map<number, PageMark[]>;
-  offset: number;
-}) {
-  const mirrorRef = useRef<HTMLDivElement>(null);
-  const layerRef = useRef<HTMLDivElement>(null);
-  const [marks, setMarks] = useState<{ y: number; label: number }[]>([]);
-  const [edges, setEdges] = useState({ left: 0, right: 0 });
-
-  const measure = useRef<() => void>(() => {});
-  measure.current = () => {
-    const ta = taRef.current;
-    const mirror = mirrorRef.current;
-    if (!ta || !mirror) return;
-    const cs = getComputedStyle(ta);
-    const m = mirror.style;
-    for (const p of [
-      "fontFamily",
-      "fontSize",
-      "fontWeight",
-      "fontStyle",
-      "fontKerning",
-      "fontFeatureSettings",
-      "fontVariantLigatures",
-      "lineHeight",
-      "letterSpacing",
-      "wordSpacing",
-      "textTransform",
-      "tabSize",
-      "paddingTop",
-      "paddingRight",
-      "paddingBottom",
-      "paddingLeft",
-    ] as const) {
-      (m as unknown as Record<string, string>)[p] = cs[p];
-    }
-    // clientWidth leaves the scrollbar out, as the textarea's text does.
-    m.width = `${ta.clientWidth}px`;
-
-    const spans = scanBlocks(text);
-    // Where each mark goes in the text: a paragraph's start, or for a break
-    // inside a long paragraph, the start of the line it falls on.
-    const points = [...markers.entries()]
-      .flatMap(([k, list]) =>
-        list.map((m) => ({ at: m.inside ? m.offset : spans[k]?.start, inside: m.inside, label: m.page + offset }))
-      )
-      .filter((p): p is { at: number; inside: boolean; label: number } => p.at != null && p.at <= text.length)
-      .sort((a, b) => a.at - b.at);
-    mirror.textContent = "";
-    let prev = 0;
-    points.forEach((p, i) => {
-      mirror.append(text.slice(prev, p.at));
-      const s = document.createElement("span");
-      s.dataset.i = String(i);
-      mirror.append(s);
-      prev = p.at;
-    });
-    // The trailing newline gives a last empty line its height, as the textarea does.
-    mirror.append(`${text.slice(prev)}\n`);
-
-    const lh = parseFloat(cs.lineHeight) || 0;
-    const next: { y: number; label: number }[] = [];
-    mirror.querySelectorAll<HTMLSpanElement>("span[data-i]").forEach((s) => {
-      const p = points[Number(s.dataset.i)];
-      if (p.inside) {
-        // Inside a paragraph: on the boundary above the line, in the leading
-        // between two lines of text (the span's middle is its line's middle).
-        next.push({ y: s.offsetTop + s.offsetHeight / 2 - lh / 2, label: p.label });
-        return;
-      }
-      // In markdown's blank line above the paragraph when there is one, so the
-      // marker sits in empty space and never crosses text.
-      const blankAbove = text.slice(Math.max(0, p.at - 2), p.at) === "\n\n";
-      next.push({ y: s.offsetTop - (blankAbove ? lh / 2 : 0), label: p.label });
-    });
-    setMarks(next);
-    setEdges({
-      left: parseFloat(cs.paddingLeft) || 0,
-      right: (parseFloat(cs.paddingRight) || 0) + (ta.offsetWidth - ta.clientWidth),
-    });
-    if (layerRef.current) layerRef.current.style.transform = `translateY(${-ta.scrollTop}px)`;
-    // Drift: if the mirror's height disagrees with the textarea's, something
-    // (a font arriving, a scrollbar appearing) moved; measure once more.
-    if (Math.abs(mirror.scrollHeight - ta.scrollHeight) > 2 && ta.scrollHeight > ta.clientHeight) {
-      requestAnimationFrame(() => measure.current());
-    }
-  };
-
-  // Off the keystroke path: the estimate only moves at paragraph scale.
-  useEffect(() => {
-    const t = window.setTimeout(() => measure.current(), 150);
-    return () => clearTimeout(t);
-  }, [text, markers, offset]);
-
-  useLayoutEffect(() => {
-    const ta = taRef.current;
-    if (!ta) return;
-    measure.current();
-    const onScroll = () => {
-      if (layerRef.current) layerRef.current.style.transform = `translateY(${-ta.scrollTop}px)`;
-    };
-    ta.addEventListener("scroll", onScroll, { passive: true });
-    const ro = new ResizeObserver(() => measure.current());
-    ro.observe(ta);
-    let live = true;
-    document.fonts?.ready.then(() => live && measure.current());
-    return () => {
-      live = false;
-      ta.removeEventListener("scroll", onScroll);
-      ro.disconnect();
-    };
-  }, [taRef]);
-
-  return (
-    <div aria-hidden className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
-      <div
-        ref={mirrorRef}
-        className="invisible absolute left-0 top-0 box-border whitespace-pre-wrap [overflow-wrap:break-word]"
-      />
-      <div ref={layerRef} className="absolute inset-x-0 top-0">
-        {marks.map((mk) => (
-          <div
-            key={mk.label}
-            className="absolute flex h-0 items-center gap-[10px]"
-            style={{ top: mk.y, left: edges.left, right: edges.right }}
-          >
-            <PageMarkerFace label={mk.label} />
-          </div>
-        ))}
-      </div>
-    </div>
-  );
+/** The paragraph to open on: what the footer asked for, else the place if it is in this chapter. */
+function landingSpot(chId: string, text: string, jump: { chId: string; anchor: ProofAnchor } | null): number | null {
+  const doc = useStore.getState().doc;
+  if (!proofreadOn(doc.proofread)) return null;
+  if (jump?.chId === chId) {
+    const pos = findSpot(text, jump.anchor);
+    return pos < 0 ? null : pos;
+  }
+  const place = proofMarks(doc).place;
+  if (place?.anchor.ch !== chId) return null;
+  const pos = chapterMarks(doc, chId, text).place;
+  return pos !== null && pos >= 0 && pos < scanBlocks(text).length ? pos : null;
 }
 
 /** A modal over the board, or, for a single piece, the page itself. */

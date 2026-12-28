@@ -1,3 +1,4 @@
+import { proofreadOn } from "@/lib/proofread";
 import { CHAPTER_ROLES, ROLE_NAMES, numberedCount, usesRoles } from "@/lib/chapterRoles";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { useStore } from "@/store/useStore";
@@ -639,7 +640,8 @@ export function Toolbar() {
     const panel = (key: Parameters<typeof setPanel>[0]) => () => setPanel(key, true);
     // Changes of form each open a dialog that says what happens, and each saves
     // a copy first.
-    const items: Record<FileItemId, { title: string; sub: string; run: () => void }> = {
+    // Proofread is a switch, not a command, so it has its own row.
+    const items: Record<Exclude<FileItemId, "proofread">, { title: string; sub: string; run: () => void }> = {
       open: { title: "Open project", sub: "Switch between your projects", run: panel("showProjects") },
       new: { title: "New project", sub: "A single piece, a book, or a series", run: panel("showNewBook") },
       expand: {
@@ -682,7 +684,10 @@ export function Toolbar() {
       pace: { title: "Pace", sub: "Your writing pace against your goals", run: panel("showPace") },
       author: { title: "Author details", sub: "Byline and contact for the title page", run: panel("showAuthor") },
     };
-    const row = (id: FileItemId) => (
+    const row = (id: FileItemId) =>
+      id === "proofread" ? (
+        <ProofreadSwitch key={id} />
+      ) : (
       <MenuItem
         key={id}
         title={items[id].title}
@@ -692,7 +697,7 @@ export function Toolbar() {
           done();
         }}
       />
-    );
+      );
     // Backups need folder access (File System Access API) or Google Drive, like the footer Sync.
     const backups = isBackupPickerSupported() || activeTarget() === "drive";
     const groups: Record<FileGroupId, { title: string; sub: string }> = {
@@ -1288,6 +1293,39 @@ function MenuItem({ title, sub, onClick }: { title: string; sub?: string; onClic
     >
       <span className="text-[12.5px] font-semibold text-ink">{title}</span>
       {sub && <span className="text-[11px] font-normal text-soft">{sub}</span>}
+    </button>
+  );
+}
+
+/** File › Proofread. Flipping it keeps the menu open. Read only shows it but can't change it. */
+function ProofreadSwitch() {
+  const on = useStore((s) => proofreadOn(s.doc.proofread));
+  const set = useStore((s) => s.setProofreadOn);
+  const readOnly = useReadOnly();
+  return (
+    <button
+      role="switch"
+      aria-checked={on}
+      aria-disabled={readOnly || undefined}
+      onClick={() => !readOnly && set(!on)}
+      className={`flex items-center gap-[10px] rounded-lg px-[11px] py-[9px] text-left hover:bg-chip focus-visible:bg-chip ${
+        readOnly ? "opacity-60" : ""
+      }`}
+    >
+      <span className="flex flex-1 flex-col gap-[2px]">
+        <span className="text-[12.5px] font-semibold text-ink">Proofread</span>
+        <span className="text-[11px] font-normal text-soft">Mark your place and what to come back to</span>
+      </span>
+      <span
+        aria-hidden
+        className="relative h-[14px] w-[24px] shrink-0 rounded-full transition-colors"
+        style={{ background: on ? "var(--therefore)" : "var(--line)" }}
+      >
+        <span
+          className="absolute top-[2px] h-[10px] w-[10px] rounded-full bg-card transition-[left]"
+          style={{ left: on ? 12 : 2 }}
+        />
+      </span>
     </button>
   );
 }

@@ -394,3 +394,16 @@ html.estoria-read-only .cursor-grabbing,
 html.estoria-read-only [draggable="true"] {
   cursor: default !important;
 }
+
+/* Proofread: the paragraph just landed on, lit once. */
+@keyframes proof-flash {
+  from {
+    background: color-mix(in oklab, var(--therefore) 30%, transparent);
+  }
+  to {
+    background: transparent;
+  }
+}
+.proof-flash {
+  animation: proof-flash 1.2s ease-out forwards;
+}

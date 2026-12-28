@@ -7222,3 +7222,30 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
   folder or Google Drive.
 - **Also shipped:** 26b8ec9, the deploy script publishes only this app's own
   changes.
+
+### 2026-12-27 — Proofread mode, and Sync keeps typing
+
+- **Proofread mode:** File → Proofread is a switch (Draft done turns it on).
+  Click the margin beside a paragraph for **My place** (one, green ribbon) or
+  **Come back to this** (any number, ochre flag). Chapter cards show both; the
+  footer jumps to the place and lists the flags. Opening the chapter that holds
+  the place lands on it. On the ribbon card the character circles move left.
+- **Storage:** one optional top-level `proofread` record, merged mark by mark
+  like Pace. No schema bump. Marks follow their paragraph as it is edited.
+- **Sync, lost typing (was live):** a pulled, chosen or restored copy loads only
+  if the project is unchanged since the compare; otherwise Sync compares again.
+- **Sync, fewer dialogs:** writing on one side and only marks or Pace on the
+  other merges without asking, through a second baseline.
+- **Also fixed (were live):** folder "Keep mine" could erase a newer save made
+  while the dialog was open; "Back up all" during a Sync could write older text.
+- **Code:** `src/lib/proofread.ts`, `syncApply.ts`, `sync.ts`, `syncBaseline.ts`,
+  `driveProjects.ts`, `src/components/proof/`, with store, footer, board,
+  timeline and editor wiring. SPECS.md updated.
+- **Verified:** `npm test` 780, typecheck and build clean. Opus reviewed the
+  saving and Sync code: ready. Ray tested the marks on localhost. Not tried:
+  real Drive, two real tabs, the phone, touch, Safari, Firefox.
+- **Still open (already live):** an edit in an older tab overwrites another
+  tab's prose in the same browser; a crash just after a pull can push older
+  prose later. The ribbon still covers the end of a row of 6 or 7 circles on a
+  Prologue, Interlude or Epilogue card.
+- **After release:** reload old tabs. An older build drops the marks when it saves.

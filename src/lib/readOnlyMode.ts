@@ -45,6 +45,9 @@ async function matchesLastSynced(doc: StoryDoc): Promise<boolean> {
 export async function enterReadOnly(port: DocPort): Promise<SwitchResult> {
   if (isReadOnly()) return { ok: true };
   const doc = port.getDoc();
+  // The copy that goes to the file: read when the push runs, which may be after
+  // a Sync ahead of it has loaded a newer one.
+  let pushed = doc;
   if (!(await matchesLastSynced(doc))) {
     const folder = await getSyncFolder({ requestPermission: true }).catch(() => null);
     if (!folder) {
@@ -52,7 +55,11 @@ export async function enterReadOnly(port: DocPort): Promise<SwitchResult> {
         "Can't switch to Read only yet: this project has changes here that aren't saved to the file, and Estoria can't reach your Estoria folder or Google Drive. Allow access (the folder button) and try again."
       );
     }
-    const r = await pushCanonicalIfSafe(doc);
+    const r = await pushCanonicalIfSafe(() => {
+      const now = port.getDoc();
+      return now.id === doc.id ? (pushed = now) : null;
+    });
+    if (port.getDoc().id !== doc.id) return refuse("Your project changed while switching. Try again.");
     if (r !== "created" && r !== "updated" && r !== "in-sync") {
       return refuse(
         r === "behind"
@@ -66,9 +73,10 @@ export async function enterReadOnly(port: DocPort): Promise<SwitchResult> {
     }
   }
   // An edit made while the push ran isn't in the file: don't hide it.
-  if (port.getDoc() !== doc) return refuse("Your project changed while switching. Try again.");
+  const print = await fingerprint(pushed);
+  if (port.getDoc() !== pushed) return refuse("Your project changed while switching. Try again.");
   // This copy now matches the file: remember it, so a pull can tell it is untouched.
-  noteViewed(doc.id, await fingerprint(doc));
+  noteViewed(pushed.id, print);
   setReadOnly(true);
   return { ok: true };
 }

@@ -5,6 +5,9 @@ import { inlineTokens, type InlineToken } from "@/lib/inline";
 import { parseBlocks, taskItem, type Block } from "@/lib/manuscript";
 import { pieceLineBreaks } from "@/lib/anthology";
 import type { Chapter } from "@/types";
+import { useReadOnly } from "@/lib/useReadOnly";
+import { toggleMark, useChapterMarks } from "@/components/proof/marks";
+import { markLabel, MarkIcons, MarkMenu } from "@/components/proof/MarkButton";
 import type { PageMark } from "@/lib/pages";
 
 /**
@@ -27,7 +30,13 @@ export function ProseChapter({
   onOpen,
   markers,
   pageOffset = 0,
+  proof = false,
+  flash = null,
 }: {
+  /** Proofread marks beside the paragraphs: the editor's View only. */
+  proof?: boolean;
+  /** A paragraph just landed on: lit once. */
+  flash?: { pos: number } | null;
   /**
    * Estimated page breaks (`lib/pages.ts` `markerSlots`): block index → the
    * marks at or in that block. Passed only by the editor's View; the timeline
@@ -55,6 +64,9 @@ export function ProseChapter({
 
   const text = ch.manuscript ?? "";
   const blocks = useMemo(() => parseBlocks(text), [text]);
+  const marks = useChapterMarks(ch, text, proof);
+  const readOnly = useReadOnly();
+  const [menu, setMenu] = useState<number | null>(null);
   // Per piece in an anthology, the project's anywhere else.
   const keepLines = useStore((s) => pieceLineBreaks(s.doc, ch));
 
@@ -119,7 +131,48 @@ export function ProseChapter({
         const list = markers?.get(i) ?? [];
         const edge = list.find((m) => !m.inside);
         const inside = list.filter((m) => m.inside);
-        const view = <BlockView block={b} keepLines={keepLines} />;
+        let view: ReactNode = <BlockView block={b} keepLines={keepLines} />;
+        if (marks) {
+          const place = marks.place === i;
+          const flagged = marks.flags.has(i);
+          const icons = <MarkIcons place={place} flagged={flagged} hint={false} />;
+          const cls =
+            "group absolute bottom-0 left-[-20px] top-0 flex w-[20px] flex-col items-center gap-[3px] rounded-md pt-[4px]";
+          view = (
+            <div data-block={i} className={`relative ${flash?.pos === i ? "proof-flash rounded-md" : ""}`}>
+              {view}
+              {!readOnly ? (
+                <button
+                  data-print-skip
+                  data-mark-button
+                  aria-label={markLabel(place, flagged)}
+                  onClick={() => setMenu(menu === i ? null : i)}
+                  className={cls}
+                >
+                  {icons}
+                </button>
+              ) : (
+                (place || flagged) && (
+                  <div data-print-skip role="img" aria-label={markLabel(place, flagged)} className={cls}>
+                    {icons}
+                  </div>
+                )
+              )}
+              {menu === i && !readOnly && (
+                <MarkMenu
+                  place={place}
+                  flagged={flagged}
+                  style={{ left: 0, top: 0 }}
+                  onPick={(kind) => {
+                    toggleMark(kind, ch.id, i);
+                    setMenu(null);
+                  }}
+                  onClose={() => setMenu(null)}
+                />
+              )}
+            </div>
+          );
+        }
         return (
           <Fragment key={i}>
             {edge && <PageMarker n={edge.page} label={edge.page + pageOffset} />}

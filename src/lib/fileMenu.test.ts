@@ -10,7 +10,7 @@ const shape = (rows: FileRow[]) =>
 const rows = (d: StoryDoc, opts: Partial<{ onSeriesMap: boolean; backups: boolean }> = {}) =>
   shape(fileMenuRows(d, { onSeriesMap: false, backups: true, ...opts }));
 
-const tail = ["-", "files[import save backups]", "-", "pace", "-", "author"];
+const tail = ["-", "files[import save backups]", "-", "pace", "proofread", "-", "author"];
 
 describe("fileMenuRows", () => {
   it("gives a standalone book a Change form submenu", () => {

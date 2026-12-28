@@ -1,6 +1,7 @@
 import { ROLE_NAMES, roleOf, usesRoles } from "@/lib/chapterRoles";
 import { readRelationshipFields } from "@/lib/relationships";
 import { readPaceLog } from "@/lib/paceLog";
+import { readProofread } from "@/lib/proofread";
 import {
   MAIN_DRAFT_ID,
   SCHEMA_VERSION,
@@ -1652,6 +1653,8 @@ export function normalizeDoc(raw: unknown): StoryDoc {
     // The Pace word log (`lib/paceLog.ts`). Read cell by cell and never throws:
     // a damaged log costs some history, never the project.
     ...(readPaceLog(d.pace) ? { pace: readPaceLog(d.pace) } : {}),
+    // Proofread marks (`lib/proofread.ts`), read the same forgiving way.
+    ...(readProofread(d.proofread) ? { proofread: readProofread(d.proofread) } : {}),
     seriesMode: !!d.seriesMode,
     // Single pieces (see `lib/piece.ts`). All optional, so a file without them
     // is a book exactly as before; each is checked rather than copied, because a

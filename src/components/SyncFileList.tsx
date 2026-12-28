@@ -1,7 +1,8 @@
+import { commitHeldText, restoreAndApply } from "@/lib/syncApply";
 import { useReadOnly } from "@/lib/useReadOnly";
 import { useEffect, useState } from "react";
 import { useStore } from "@/store/useStore";
-import { listProjectFiles, restoreFromFile, type ProjectFileInfo } from "@/lib/sync";
+import { listProjectFiles, type ProjectFileInfo } from "@/lib/sync";
 
 const ROLE_LABEL: Record<ProjectFileInfo["role"], string> = {
   live: "Live file",
@@ -44,6 +45,8 @@ export function SyncFileList({
 }) {
   const askConfirm = useStore((s) => s.askConfirm);
   const replaceDoc = useStore((s) => s.replaceDoc);
+  const mergePace = useStore((s) => s.mergePace);
+  const mergeProofread = useStore((s) => s.mergeProofread);
   // A restore writes a backup first, which a read-only window never does.
   const readOnly = useReadOnly();
   const [files, setFiles] = useState<ProjectFileInfo[] | null>(null);
@@ -90,9 +93,25 @@ export function SyncFileList({
       onConfirm: () => {
         void (async () => {
           try {
-            const res = await restoreFromFile(useStore.getState().doc, f.name);
-            replaceDoc(res.doc);
-            onRestored(f.name, res.backedUpAs);
+            const run = await restoreAndApply(
+              {
+                flush: commitHeldText,
+                getDoc: () => useStore.getState().doc,
+                applyPulled: replaceDoc,
+                foldRecords: (from) => {
+                  mergePace(from.pace);
+                  mergeProofread(from.proofread);
+                },
+              },
+              f.name
+            );
+            if (run.kind === "done") onRestored(f.name, run.backedUpAs);
+            else
+              onError(
+                run.kind === "switched"
+                  ? "You switched projects, so nothing was restored."
+                  : "Not restored: the project kept changing. Pause typing and try again."
+              );
           } catch (e) {
             onError(e instanceof Error ? e.message : "Restore failed. Nothing was changed.");
           }

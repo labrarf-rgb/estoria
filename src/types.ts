@@ -506,6 +506,13 @@ export interface StoryDoc {
    */
   pace?: PaceLog;
 
+  /**
+   * Proofread marks and the File switch (`lib/proofread.ts`). Optional, so a
+   * project never proofread is byte-for-byte unchanged. Top level, so it merges
+   * mark by mark and never makes a chapter differ. See `ProofLog`.
+   */
+  proofread?: ProofLog;
+
   // Drafts / versions (per book; these describe the active book, like
   // `chapters` below). Each version is a standalone fork of the board.
   drafts: DraftVersion[];
@@ -612,6 +619,49 @@ export interface PaceDraft {
   goalOn?: string;
   /** Last change, epoch ms. The newer block wins a merge. */
   at: number;
+}
+
+/**
+ * Where a mark points: a chapter and one of its blocks (`scanBlocks`, so "Keep
+ * line breaks" moves nothing). `text` is the block's opening, which finds it
+ * again after the prose has moved; `pos` is its index when last seen.
+ */
+export interface ProofAnchor {
+  ch: string;
+  pos: number;
+  text: string;
+  /** Last time the anchor itself was written, epoch ms. A refresh moves only this. */
+  at: number;
+}
+
+/**
+ * One place or flag. `at` is when the writer set or removed it, and the newer
+ * one wins a merge; only between equal `at` does the newer anchor count, so
+ * editing near a mark never beats a newer mark. Removal is a newer cell with
+ * `gone`, never a deletion.
+ */
+export interface ProofMark {
+  at: number;
+  anchor: ProofAnchor;
+  gone?: true;
+}
+
+/** A "come back to this" flag. It names its book and version: chapter ids survive a version fork. */
+export interface ProofFlag extends ProofMark {
+  book: string;
+  draft: string;
+}
+
+/**
+ * The proofread record (`StoryDoc.proofread`), merged cell by cell like
+ * `PaceLog`: the switch, one place per book and version, any number of flags.
+ */
+export interface ProofLog {
+  view?: { on: boolean; at: number };
+  /** `places[bookId][draftId]`. */
+  places?: Record<string, Record<string, ProofMark>>;
+  /** By flag id. */
+  flags?: Record<string, ProofFlag>;
 }
 
 /**

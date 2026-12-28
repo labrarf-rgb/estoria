@@ -102,6 +102,7 @@ describe("a difference that is only the Pace log", () => {
     expect(res.kind).toBe("pulled");
     if (res.kind !== "pulled") return;
     expect(today(res.doc.pace)).toBe(400);
+    res.commit();
     // ...and the next sync puts them back in the file.
     tick();
     expect((await syncProject(res.doc)).kind).toBe("pushed");

@@ -315,6 +315,7 @@ estoria/
    │  │                       #   progress (projectWords) and target (projectTarget),
    │  │                       #   draft done state and its report (draftReport)
    │  ├─ paceImport.ts        # read a Pace calculator backup into the log
+   │  ├─ proofread.ts         # Proofread mode: place and flags, anchors, merge
    │  ├─ pace/                # Pace's projection maths, copied from the Pace calculator
    │  ├─ inline.ts            # inline-markdown tokenizer, shared by the reading
    │  │                       #   view and the .docx runs so they cannot drift
@@ -330,6 +331,7 @@ estoria/
    │  │                       #   (LocalFolder; DriveFolder in driveFolder.ts)
    │  ├─ syncTarget.ts        # per-device target (folder / Drive / none), the
    │  │                       #   kill switch (§8 "Google Drive")
+   │  ├─ syncApply.ts         # apply a Sync, conflict choice or restore only if nothing moved
    │  ├─ syncBaseline.ts      # forget a project's "last agreed" fingerprint on re-link
    │  ├─ readOnly.ts          # per-browser Read only flag (localStorage, never in the doc
    │  │                       #   or Drive), and the cross-tab storage event that keeps
@@ -399,6 +401,7 @@ estoria/
       ├─ ChapterMeta.tsx      # the meta line both faces share, so the two cannot drift
       ├─ ManuscriptModal.tsx  # the writing pane, with the beats beside it
       ├─ ProsePane.tsx        # prose rendering, shared by the timeline and the editor's View
+      ├─ proof/               # Proofread mode: margin marks in Edit and View, card and footer marks
       ├─ PieceView.tsx        # a single piece: the chapter modal in page mode, no board
       ├─ AnthologyView.tsx    # an anthology: board of piece cards in sections, or a piece as a page
       ├─ Footer.tsx           # autosave status, Sync button, Read only label (on only; opens Settings), folder icon,
@@ -566,6 +569,7 @@ Legend: ✅ done · 🟡 partial · ⬜ not started
 | Persist | Two targets: a folder, or Google Drive | ✅ | Chosen per device under Settings → Google Drive ("Back up with…"). **A folder on this computer** (File System Access API, desktop Chrome/Edge only), or **Google Drive** through Drive's API on any browser, including Safari, Firefox and the iPad. Drive signs in once per device through the broker at `auth.labrarf.com` and stays signed in; files are addressed by Drive file ID, renamed in place, and never created without asking. A device with no target keeps local auto-save and the export menus. Built Sessions 66-67, Deploy B 2026-10-11 (behind a per-device switch), Deploy C 2026-10-12 (on every device); see §8 "Google Drive sync (as built)". |
 | Persist | Drive status, Open from Drive, Back up all | ✅ | Footer line says when Drive last got this project's work, or why it didn't (needs reconnecting, paused, offline, changed elsewhere, can't see the file, other account). The Projects window shows each project's Drive state, **Open from Google Drive…** (how a new device or a wiped iPad gets its projects) and **Back up all to Drive**. New projects ask whether to back up to Drive. §8 "Google Drive sync (as built)". |
 | Pace | Word log + Pace panel | ✅ | **2026-10-29.** Net words written per day are recorded as you type and stored **in the project file** (`StoryDoc.pace`, `lib/paceLog.ts`), so the history travels with Drive sync to every browser and the phone. **File → Pace** (and the footer readout, "+412 today · finishing Mar 20, 2027", which takes turns with the hint in the bottom-right corner, about 8 s each with a short fade, none under reduced motion, held while the pointer or focus is on it, and is left out when there are no words today and no pace is set; md and up, like the hint) opens `PaceModal`: the date you're aiming at vs the date your log implies, progress, the habit calendar, streaks and every recorded day with where it was written. Pace's maths is copied into `lib/pace/` from the Pace calculator (commit `308ca01`, one change: the head start may be negative, see `headStart`). **Progress** = prose written (chapters with a manuscript, every book's active version); **target** = every chapter's target added up, or its planned count where it has none (`projectTarget`), never stored. A cut-only day is listed but not a day worked (Pace's rule). **Import from Pace Calculator…** reads Pace's backup file: its days become `pace` cells, its pace settings come over, its target and total do not; a day Estoria already recorded keeps Estoria's count. Grow-only merge on every arriving document: see §8 "The Pace word log". **Draft done** (2026-10-29): a "Draft done…" button, confirmed, marks the draft finished (`pace.draft`, §8). The panel then shows the run instead of the outlook: done and start dates, how long it took, days written out of the run, days a week, words a writing day (each beside the goal), best streak, and how the finish compares with the goal pace's date and the due date. The calendar stops at the done day. Typing books nothing while done, and the footer readout says "draft done". "Reopen draft…", confirmed, writes a newer open state, and tracking and the outlook carry on. Not yet: cost ledger, what-if slider, burn-up chart, editing a day. The phone records its own typing (build 73) and, from build 74, keeps and honours "draft done" (no phone UI for it). Replaces the rolled-back per-browser `estoria.wordLog.v1`. |
+| Proofread | Place and come-back flags | ✅ | **2026-12-27, Ray tested the marks on localhost.** **File → Proofread** is a switch (after Pace); Draft done turns it on, reopening leaves it. On: each paragraph of a manuscript has a margin mark in Edit and View to set **My place** (one per book and version) or **Come back to this** (any number); Cmd/Ctrl+Enter sets the place, with Shift a flag. The footer shows **Stopped in Chapter 3** (click to go there) and **N to come back to** (a list that jumps); board, Timeline and anthology cards show the ribbon, "Stopped here" and the count. Opening the chapter that holds the place lands on that paragraph; other chapters open with the cursor at the end, as before. Off hides everything and keeps it. Marks are never printed or exported. Read only shows and jumps, nothing else. Data is in the project file (§8 "Proofread marks"). Web only: the phone does not show them. |
 | Persist | Conflict compare + per-entity merge | ✅ | The conflict dialog's second mode: every difference is one row you take from either side, with both sides' field values on demand, bulk controls and a live tally. Whole-entity granularity; connections/versions/view stay whole-side; references a kept row needs are brought in and named first. A merge preserves *both* copies as conflict files. `lib/merge.ts` + `DiffAddress` in `lib/sync.ts`; web-only and no schema change (2026-08-08); see §8 "Conflicts (v2)". **Order units (2026-11-22):** Character order, World order and Library order are story-wide rows, so two copies that only disagree on card order can be compared and merged (before, that read "differ only in details this report doesn't name" with no merge). **Relationships (2026-11-22):** one row per relationship, plus story-wide Relationship kinds and Chart layout (14 story-wide units in all); a relationship taken from the file brings in its characters and kind. **Piece order (2026-11-22):** between two anthologies, "Piece order and sections" is one more story-wide row (15) and piece rows leave `num` and `section` out, so a merge never duplicates a number or splits a section. |
 | Persist | Project / book renaming | ✅ | `EditableName` in the toolbar identity line — series ▸ book breadcrumb, both editable. |
 | App | A crash you can get out of | ✅ | **2026-09-07.** React's answer to a component that throws mid-render is to unmount the whole tree, which is a white page — and in the installed app there is no address bar to reload from, so the only move left was quit and restart. Two `ErrorBoundary`s now stand between that and the writer. **Around the chapter modal**, keyed on `openCh` + `chapterMode`: a chapter that will not draw costs you the chapter, not the session, so the board, the toolbar and everything unsaved stay live behind a card offering *Close the chapter* / *Try again* / *Download a copy*, and the key re-arms the boundary as you navigate — without it one bad chapter would poison every chapter opened after it. **At the root**, in `main.tsx`: everything else lands on a full page saying the writing is saved, with *Reload Estoria* as the way out. Both write the error and its component stack to the console, and both put a whole-project `.estoria.json` one click away (`downloadProjectFile` straight off `useStore.getState()`), the same instinct as `Recovery`'s rescued copy — say nothing is lost, put a copy within reach, then offer the way on. Honest limits: **render errors only** (handlers, timers and promises never pass through render, so React never routes them here), and the theme comes from the `data-theme` the app already wrote on the document element, falling back to the OS preference for the one case that has neither — a crash on the very first render, where no effect has run and the store has not finished rehydrating. |
@@ -1203,11 +1207,53 @@ web half shipped later the same day (Session 24). **The contract:**
   `modifiedAt`-less serialization of its own (the two hashes never cross the
   app boundary, so they don't need to match each other — each device only
   compares its own).
+  - **Applying a result (web, 2026-12-27, `lib/syncApply.ts`).** Sync, the
+    conflict dialog and restore wait on the file while the writer carries on.
+    A pulled or chosen copy is loaded only if the open project is the one that
+    was compared and still reads the same; otherwise Sync compares again (at
+    most three times) and normally ends in the conflict dialog. Nothing is
+    recorded as agreed until it has been loaded (`commit()`). A merge built
+    from older text is not written. A restore backs up the project as it reads
+    when replaced. Switching project mid-way loads and records nothing. Read
+    only's refresh already refused a changed project. A Sync or automatic push
+    that waits its turn reads the project and its baselines when the turn
+    comes, so it can't write an older copy over one just loaded. Project,
+    section and position fields, which save on leaving them, are left first.
+    Every push, including "Back up all" and turning Read only on, reads the
+    project when it runs. Drive refuses a conflict choice if the file's
+    revision moved, leaving the live file alone (the conflict copies are
+    already written). A folder reads the file again first; if it differs,
+    nothing at all is written and Sync compares afresh.
+  - **Writing on one side, marks or Pace on the other (web, 2026-12-27).** A
+    second baseline, the fingerprint without `pace` and `proofread`, is stored
+    with the full one (`estoria:sync:lastBare:…`) and used only while the pair
+    matches. When both sides changed: the file matches it → push this copy with
+    the file's records folded in; this copy matches it → pull the file's copy
+    with this copy's records folded in, after the before-pull backup; otherwise
+    the dialog. No pair (first run after the update, an older build, a new
+    device) means the dialog. The automatic push does the first case too.
+    Pushing this copy this way also needs the agreement to be this tab's own:
+    one it recorded, or whose writing it loaded (`holdsAgreed`, run as a
+    project opens). Tabs share the stored baselines but not the project, so an
+    older tab would otherwise push old text over newer. After a reload with
+    writing not yet synced, that means the dialog. Pulling needs no such check.
 - **`modifiedAt` (ISO 8601) is now an optional v3 top-level field.** Stamped
   on every file write, used for "file last written …" display only — never
   for conflict logic (clock skew). The Android model declares it;
   **`normalizeDoc` here must preserve it** (and ideally stamp it in the
   save-to-file/backup paths).
+- **Proofread marks, `proofread` (optional top-level field, added 2026-12-27, no
+  schema bump).** `{ view: { on, at }, places: { bookId: { draftId: mark } },
+  flags: { id: mark + { book, draft } } }`, where a mark is `{ at, anchor:
+  { ch, pos, text, at }, gone? }`. `pos` is the paragraph's index and `text` its
+  first 80 characters. Merged record by record, never as a whole: newer `at`
+  wins, then removed (`gone`, kept as a record), then the newer anchor. Two
+  copies that differ only in `proofread` or `pace` merge with no dialog, and
+  that merge leaves prose typed during the sync alone. Marks follow their
+  paragraph through edits, using the text from before the edit; with no sure
+  match a mark stays at its position. Prose edited on one side and marks on
+  the other merges too (see the second baseline, under Cross-app Sync).
+  A copy of the app from before this field drops it when it saves.
 - **The Pace word log, `pace` (optional top-level field, added 2026-10-29, no
   schema bump).** `{ settings?: { startDate, deadline?, goal: { sessionsPerWeek,
   perSession }, whatIf?, at }, days: { "YYYY-MM-DD": { "<device>": { n, at } } } }`.
@@ -1386,7 +1432,7 @@ extensions that go beyond the original to-do.** The web behavior is now:
   `SyncFolder`; `LocalFolder` wraps the directory handle, `DriveFolder` in
   `lib/driveFolder.ts` talks to Drive),
   `lib/merge.ts` (per-entity merge + reference closure, added 2026-08-08),
-  `lib/backup.ts` (folder handle + `writeRotatingBackup`, `backupProject`
+  `lib/syncApply.ts` (loading a result safely), `lib/backup.ts` (folder handle + `writeRotatingBackup`, `backupProject`
   removed), the behavior suite in `lib/sync.test.ts` (`npm test`), `SyncConflictModal` (summary + compare-and-merge modes),
   footer wiring in `Footer.tsx` (focus + 5-min notify-only check per the
   cadence bullet). `modifiedAt` stamped by `stampModified()` on every file

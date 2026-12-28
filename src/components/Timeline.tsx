@@ -1,3 +1,4 @@
+import { CardMarks, useStoppedChapter } from "@/components/proof/CardMarks";
 import { chapterLabels } from "@/lib/chapterRoles";
 import { ChapterBadge } from "@/components/ui/ChapterBadge";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -112,6 +113,7 @@ function railConnector(a: Box, b: Box, vertical: boolean): string {
  */
 export function Timeline() {
   const doc = useStore((s) => s.doc);
+  const stoppedAt = useStoppedChapter();
   const orient = useStore((s) => s.timelineOrient);
   const paneMode = useStore((s) => s.timelinePane);
   const openChapter = useStore((s) => s.openChapter);
@@ -471,7 +473,8 @@ export function Timeline() {
                       style={{ background: statusColor(c.status) }}
                     />
                     <div className="flex-1" />
-                    <div className="flex items-center pr-[6px]">
+                    {/* Room for the ribbon, which would otherwise hide the last circle. */}
+                    <div className={`flex items-center ${c.id === stoppedAt ? "pr-[30px]" : "pr-[6px]"}`}>
                       {(() => {
                         const { shown, rest } = chipSplit(castOf(c));
                         return (
@@ -513,6 +516,7 @@ export function Timeline() {
                   <div className="line-clamp-2 text-[12px] leading-[1.45] text-soft">
                     {displaySummary(c)}
                   </div>
+                  <CardMarks id={c.id} ribbon={38} />
                   <div className="flex items-center justify-end gap-[6px] font-mono text-[10.5px] font-medium text-soft">
                     <span>
                       {countParts(doc, c.scenes.length)}

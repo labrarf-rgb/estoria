@@ -10,6 +10,8 @@ import {
   type VersionData,
 } from "@/types";
 import { emptyStory } from "@/data/emptyStory";
+import { joinMarks, refreshAnchors } from "@/lib/proofread";
+import { scanBlocks } from "@/lib/manuscript";
 import { uid } from "@/lib/ids";
 
 /**
@@ -258,6 +260,29 @@ const STATUS_RANK: Record<ChapterStatus, number> = { idea: 0, draft: 1, done: 2 
 /** An anthology goes back to a book first (File › Make this a book), so its pieces are never joined by accident. */
 export const canCollapse = (doc: StoryDoc): boolean => !doc.form && !doc.seriesMode;
 
+/** One chapter's stretch of the joined prose. */
+function partOf(c: Chapter, join: ChapterJoin, single: boolean, name: string): string {
+  const body = (c.manuscript ?? "").trim();
+  if (join === "heading" && !single) return body ? `## ${name}\n\n${body}` : `## ${name}`;
+  return body;
+}
+
+/** How many blocks down the joined prose each chapter's own first block lands (for proofread marks). */
+function joinShift(v: VersionData, join: ChapterJoin): Map<string, number> {
+  const chs = [...v.chapters].sort((a, b) => a.num - b.num);
+  const heading = join === "heading" && chs.length > 1;
+  const out = new Map<string, number>();
+  let blocks = 0;
+  for (const c of chs) {
+    // The heading's words don't change how many blocks it is.
+    const part = partOf(c, join, chs.length === 1, "-");
+    if (part && blocks && join === "break") blocks++;
+    out.set(c.id, blocks + (heading ? 1 : 0));
+    blocks += scanBlocks(part).length;
+  }
+  return out;
+}
+
 /**
  * Collapse one version's chapters into the single chapter a piece is.
  *
@@ -276,13 +301,7 @@ export function collapseVersion(v: VersionData, title: string, join: ChapterJoin
   const name = (c: Chapter) => c.title.trim() || labels.get(c.id)!.long;
   const single = chs.length === 1;
 
-  const prose = chs
-    .map((c) => {
-      const body = (c.manuscript ?? "").trim();
-      if (join === "heading" && !single) return body ? `## ${name(c)}\n\n${body}` : `## ${name(c)}`;
-      return body;
-    })
-    .filter(Boolean);
+  const prose = chs.map((c) => partOf(c, join, single, name(c))).filter(Boolean);
   const manuscript = prose.length
     ? prose.join(join === "break" ? "\n\n***\n\n" : "\n\n")
     : undefined;
@@ -342,8 +361,23 @@ export function collapseToPiece(doc: StoryDoc, kind: PieceKind, join: ChapterJoi
   const title = doc.projectTitle;
   const collapsed = mapVersions(doc, (v) => collapseVersion(v, title, join));
   const { grownInto: _grown, ...rest } = collapsed;
+  let proofread = doc.proofread;
+  const versions: [string, VersionData][] = [
+    ...Object.entries(doc.draftData),
+    [doc.activeDraftId, { chapters: doc.chapters, links: doc.links, storyNotes: doc.storyNotes }],
+  ];
+  for (const [draft, v] of versions) {
+    const first = [...v.chapters].sort((a, b) => a.num - b.num)[0];
+    // Each mark is found in its own chapter first: a stored position can be
+    // stale, and after the join a near match could be in any chapter.
+    for (const c of v.chapters) {
+      proofread = refreshAnchors(proofread, doc.activeBookId, draft, c.id, c.manuscript ?? "", Date.now());
+    }
+    if (first) proofread = joinMarks(proofread, doc.activeBookId, draft, first.id, joinShift(v, join), Date.now());
+  }
   return {
     ...rest,
+    ...(proofread ? { proofread } : {}),
     form: "piece",
     kind,
     keepLineBreaks: kind === "poem" ? true : doc.keepLineBreaks,

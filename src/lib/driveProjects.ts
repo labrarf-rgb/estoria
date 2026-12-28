@@ -2,7 +2,7 @@ import type { DriveFile } from "@/lib/drive";
 import type { DriveFolder } from "@/lib/driveFolder";
 import { markBackedUp, startDriveConnect } from "@/lib/driveSession";
 import { activeTarget, chosenTarget, driveAvailableHere } from "@/lib/syncTarget";
-import { canonicalFileName, fingerprint, projectFileText, pushCanonicalIfSafe } from "@/lib/sync";
+import { bareFingerprint, canonicalFileName, fingerprint, projectFileText, pushCanonicalIfSafe } from "@/lib/sync";
 import { setLastSynced } from "@/lib/syncBaseline";
 import { normalizeDoc } from "@/store/persistence";
 import { useStore } from "@/store/useStore";
@@ -36,7 +36,7 @@ export async function openFromDrive(folder: DriveFolder, file: DriveFile): Promi
   // Opening can tidy the project (word counts recounted, an older file
   // brought up to date); recording the file as agreed lets that tidy-up
   // fast-forward to Drive instead of reading as a conflict on the first Sync.
-  setLastSynced("drive", opened, await fingerprint(doc));
+  setLastSynced("drive", opened, await fingerprint(doc), await bareFingerprint(doc));
   markBackedUp(opened);
   return "opened";
 }
@@ -47,6 +47,26 @@ export type BackupResult = "backed-up" | "needs-review" | "failed";
 export function allProjectDocs(): StoryDoc[] {
   const st = useStore.getState();
   return [st.doc, ...Object.values(st.projectStash)].filter((d) => !d.savedCopy);
+}
+
+/** A project as this browser holds it now: a queued push reads it when it runs. */
+function latest(id: string): StoryDoc | null {
+  const st = useStore.getState();
+  return st.doc.id === id ? st.doc : (st.projectStash[id] ?? null);
+}
+
+/**
+ * Make a project's Drive file, then make sure it holds the newest copy. What
+ * was written is recorded as agreed straight away (linking forgot the old
+ * baseline), so anything typed during the create goes up as a fast-forward.
+ */
+async function createAndPush(folder: DriveFolder, doc: StoryDoc, name: string) {
+  const text = projectFileText(doc);
+  const hash = await fingerprint(doc);
+  const bare = await bareFingerprint(doc);
+  await folder.createLive(doc.id, name, text);
+  setLastSynced("drive", doc.id, hash, bare);
+  return pushCanonicalIfSafe(() => latest(doc.id) ?? doc);
 }
 
 /**
@@ -66,17 +86,14 @@ export async function backUpAll(
     let result: BackupResult;
     try {
       if (folder.isLinked(doc.id)) {
-        const r = await pushCanonicalIfSafe(doc);
+        const r = await pushCanonicalIfSafe(() => latest(doc.id));
         result = r === "created" || r === "updated" || r === "in-sync" ? "backed-up" : r === "behind" ? "needs-review" : "failed";
       } else {
         const name = canonicalFileName(doc);
         if ((await folder.candidates(name)).length) result = "needs-review";
         else {
-          await folder.createLive(doc.id, name, projectFileText(doc));
-          // Record that Drive and this browser now agree (the fast-forward
-          // reads "in sync"), or the next run would see both sides changed.
-          const r = await pushCanonicalIfSafe(doc);
-          result = r === "in-sync" ? "backed-up" : "failed";
+          const r = await createAndPush(folder, latest(doc.id) ?? doc, name);
+          result = r === "in-sync" || r === "updated" ? "backed-up" : "failed";
         }
       }
     } catch {
@@ -170,10 +187,8 @@ export async function createWantedDriveFile(folder: DriveFolder, doc: StoryDoc):
   if (hasDefaultTitle(doc)) return false;
   const name = canonicalFileName(doc);
   if ((await folder.candidates(name)).length) return false;
-  await folder.createLive(doc.id, name, projectFileText(doc));
+  const r = await createAndPush(folder, latest(doc.id) ?? doc, name);
   clearWant(doc.id);
-  // Records that Drive and this browser agree, like "Back up all".
-  const r = await pushCanonicalIfSafe(doc);
   return r === "in-sync" || r === "updated";
 }
 

@@ -1,3 +1,4 @@
+import { CardMarks, useStoppedChapter } from "@/components/proof/CardMarks";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore, selectLayoutChapters } from "@/store/useStore";
 import { wordsMeta } from "@/lib/manuscript";
@@ -85,6 +86,7 @@ function overSlot(slot: { x: number; y: number }, cx: number, cy: number): boole
  */
 export function Board() {
   const doc = useStore((s) => s.doc);
+  const stoppedAt = useStoppedChapter();
   // Card positions come from here, never from `doc.chapters` directly: in Read
   // only this carries the window's temporary arrangement (lib/tempArrange.ts).
   const chapters = useStore(selectLayoutChapters);
@@ -567,7 +569,7 @@ export function Board() {
               }}
             >
               <div
-                className="scene-solid flex h-full flex-col gap-[7px] rounded-xl border bg-card p-[12px_14px] hover:border-faint"
+                className="scene-solid relative flex h-full flex-col gap-[7px] rounded-xl border bg-card p-[12px_14px] hover:border-faint"
                 style={{
                   borderColor:
                     dropTargetId === c.id
@@ -592,7 +594,8 @@ export function Board() {
                     style={{ background: statusColor(c.status) }}
                   />
                   <div className="flex-1" />
-                  <div className="flex items-center pr-[6px]">
+                  {/* Room for the ribbon, which would otherwise hide the last circle. */}
+                  <div className={`flex items-center ${c.id === stoppedAt ? "pr-[28px]" : "pr-[6px]"}`}>
                     {(() => {
                       const { shown, rest } = chipSplit(castOf(c));
                       return (
@@ -635,6 +638,7 @@ export function Board() {
                   {summaryOf(c)}
                 </div>
                 <div className="flex-1" />
+                <CardMarks id={c.id} ribbon={42} />
                 <div className="flex items-center justify-end gap-[7px] font-mono text-[11px] font-medium text-soft">
                   <span>
                     {countParts(doc, c.scenes.length)}
