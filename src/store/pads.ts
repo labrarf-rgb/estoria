@@ -107,6 +107,33 @@ export function claimPads(entries: { entry: PadEntry; saved: string | undefined 
   write(OWNERS_KEY, owners);
 }
 
+/**
+ * Say of entries left by a build that didn't what they were written over: what
+ * is saved there now. `saved` answers for one key, or null to leave it alone.
+ */
+export function signPads(saved: (key: string) => { over: string | undefined } | null, padKeys: string[]): void {
+  const sign = (key: string): PadOwner | null => {
+    const at = saved(key);
+    return at && { tab: "", bases: [padHash(at.over)] };
+  };
+  const owners = padOwners();
+  let signed = false;
+  for (const key of padKeys) {
+    const owner = owners[key] ? null : sign(key);
+    if (owner) {
+      owners[key] = owner;
+      signed = true;
+    }
+  }
+  if (signed) write(OWNERS_KEY, owners);
+  const spill = spilled();
+  const next = spill.map((e) => {
+    const owner = e.owner ? null : sign(e.key);
+    return owner ? { ...e, owner } : e;
+  });
+  if (next.some((e, i) => e !== spill[i])) write(SPILL_KEY, next);
+}
+
 export function disownPads(names: Iterable<string>): void {
   const owners = padOwners();
   for (const n of names) delete owners[n];

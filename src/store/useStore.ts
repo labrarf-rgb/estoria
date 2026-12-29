@@ -146,7 +146,6 @@ import {
 } from "@/lib/shortStoryTemplates";
 import {
   downloadProjectFile,
-  normalizeDoc,
   reconcileWords,
   zustandStorage,
   afterLoad,
@@ -3614,31 +3613,10 @@ export const useStore = create<StoreState>()(
         const merged = { ...current, ...p, ...look } as StoreState;
         return look.themeMode === "auto" ? { ...merged, theme: autoTheme(new Date()) } : merged;
       },
-      // On a schema bump, convert the persisted document (and every stashed
-      // project) through `normalizeDoc`, which understands all older shapes.
-      // Discarding is the last resort, only for docs that fail to convert.
-      migrate: (persisted: unknown, version: number) => {
-        if (version >= SCHEMA_VERSION) return persisted as never;
-        const p = (persisted as { doc?: unknown; projectStash?: unknown; theme?: Theme }) ?? {};
-        try {
-          const doc = normalizeDoc(p.doc);
-          const projectStash: Record<string, StoryDoc> = {};
-          const rawStash =
-            p.projectStash && typeof p.projectStash === "object"
-              ? (p.projectStash as Record<string, unknown>)
-              : {};
-          for (const [id, raw] of Object.entries(rawStash)) {
-            try {
-              projectStash[id] = normalizeDoc(raw);
-            } catch {
-              // Drop only the unreadable stashed project, keep the rest.
-            }
-          }
-          return { ...(persisted as object), doc, projectStash } as never;
-        } catch {
-          return { doc: sampleStory, theme: p.theme ?? "light", view: "board" as View };
-        }
-      },
+      // A library stored under an older schema was converted as it was read, one
+      // project at a time, so that one that fails is set aside (`wholeDoc` in
+      // store/persistence.ts). Passing through here is what has it saved again.
+      migrate: (persisted) => persisted as never,
     }
   )
 );

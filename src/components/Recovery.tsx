@@ -4,7 +4,7 @@ import { useLoadState } from "@/store/hydration";
 import {
   armWrites,
   getQuarantined,
-  readQuarantinedRaw,
+  readQuarantinedFile,
   readUnreadableBackups,
   type LoadFailure,
 } from "@/store/persistence";
@@ -41,7 +41,7 @@ export function Recovery() {
     if (!failedProjects) return;
     let live = true;
     void Promise.all(
-      getQuarantined().map(async (q) => ({ key: `project:${q.id}`, raw: await readQuarantinedRaw(q).catch(() => undefined) }))
+      getQuarantined().map(async (q, i) => ({ key: `project:${i}:${q.id}`, raw: await readQuarantinedFile(q).catch(() => undefined) }))
     ).then((found) => {
       const extra = found.filter((f): f is { key: string; raw: string } => typeof f.raw === "string");
       if (live && extra.length) setRescued((r) => [...r, ...extra]);
@@ -114,9 +114,9 @@ export function Recovery() {
                 Rescued copy
               </div>
               <div className="mt-[6px] text-[12.5px] leading-[1.5] text-soft">
-                Estoria set the unreadable data aside instead of writing over it. Download it
-                before anything else — it is the last copy, and a person or a text editor can
-                often get the writing back out of it.
+                {failedProjects
+                  ? "Estoria set the unreadable data aside instead of writing over it. Download it before anything else. It may be the last copy, and it includes any manuscripts and pictures that were still here."
+                  : "Estoria set the unreadable data aside instead of writing over it. Download it before anything else — it is the last copy, and a person or a text editor can often get the writing back out of it."}
               </div>
               <div className="mt-[10px] flex flex-wrap gap-[8px]">
                 {rescued.map(({ key, raw }) => (

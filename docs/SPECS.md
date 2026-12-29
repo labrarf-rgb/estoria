@@ -168,7 +168,7 @@ a Drive adapter implements — one file per project.
 | localStorage | `estoria:prose-pad:v1` | the same, for prose |
 | localStorage | `estoria:store:v1` | after migration, a non-JSON tombstone; before it (or with no IndexedDB), the old single blob |
 | localStorage | `estoria:device:v1` | this browser's Pace word-log key, `web-xxxxxx` (2026-10-29). The log itself is in the document (`StoryDoc.pace`); losing this key only starts a new cell, old cells still count |
-| IndexedDB `estoria` v3 | `projects` | one map per project (prose and pictures lifted out), plus `__legacy-backup:<ms>` from the migration and `__unreadable:<id>:<ms>` copies |
+| IndexedDB `estoria` v3 | `projects` | one map per project (prose and pictures lifted out), plus keys that start with `__`, which are not projects: `__legacy-backup:<ms>` from the migration, `__database-id` (2026-12-28, below), and the kept copies `__unreadable:<id>:<ms>` (the damaged record, or an empty string if there was none) with `__unreadable-text:<id>:<ms>` (that project's manuscripts and pictures) |
 | IndexedDB `estoria` | `manuscripts`, `images` | unchanged |
 
 - **Writes:** only projects whose map changed are stringified and written —
@@ -181,9 +181,28 @@ a Drive adapter implements — one file per project.
   picture plus a backup of the old blob in one transaction, then the shell,
   then the tombstone. Any failure leaves the old blob as what the next load
   reads, and that session saves the old way.
-- **A project that will not load** is copied aside and listed under "Couldn't be
-  read" in the Projects modal (download its data / remove); the others load.
-  Only if every one fails does Recovery show (`projects-unreadable`).
+- **A project that will not load** is copied aside with its manuscripts, its
+  pictures and any crash pad text, and listed under "Couldn't be read" in the
+  Projects modal (download its data / remove); the others load. Only if every
+  one fails does Recovery show (`projects-unreadable`). It is tried again at
+  every load.
+- **Kept copies (2026-12-28):** the copies decide what is listed, not
+  `quarantined[]`: a load lists any copy the list has lost. A save that would
+  write over stored data this tab never loaded (a backup opened under a listed
+  project's id) first checks that a copy holds it, and if not makes one in the
+  same transaction. With no room for it, that project isn't saved and the others
+  are. A copy goes when the writer removes it, or when the project opens with
+  the same record, writing and pictures. A copy that is damaged itself counts
+  as holding nothing: a new one is made, and only the writer removes the old.
+- **A listed project with no record** opens from the crash pad if the pad holds
+  its whole map. Otherwise the pad's text goes into its copy. A project opened
+  this way forgets what it last agreed with its synced file, so Sync asks before
+  it writes.
+- **Database id (2026-12-28):** `__database-id` is a random id, given when a page
+  first opens the database. A page that has seen one id works with no other: if
+  site data is cleared while Estoria is open, its projects stay on screen and
+  saving fails with an error, where the empty database would have read as every
+  project deleted. If there was no room to store an id, this check is off.
 - **The tombstone is not JSON on purpose:** a stale build (cached service
   worker, un-updated installed app) would otherwise take a doc-less blob for a
   first launch and save the sample story. Unparseable, it shows that build's

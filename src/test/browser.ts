@@ -17,32 +17,67 @@ class Db {
   /** Every committed change, for tests that count writes or stop one. */
   writes = 0;
   failWrites = false;
+  /** Refuse a write that would put this key: a disk with room for some things only. */
+  refuse: ((store: string, key: string) => boolean) | null = null;
   onCommit: (() => void) | null = null;
 
   connect() {
-    const tab = { closed: false };
-    const db = {
-      objectStoreNames: { contains: (n: string) => this.data.has(n) },
-      createObjectStore: (n: string) => this.data.set(n, new Map()),
-      transaction: (_names: string | string[], mode: "readonly" | "readwrite") =>
-        this.transaction(mode, tab),
-      close: () => {},
+    const tab = { closed: false, opens: 0, failOpens: false, refuseAll: false, dropNextWrite: false };
+    let live: { gone: boolean; onclose: (() => void) | null } | null = null;
+    const connection = () => {
+      const db = {
+        gone: false,
+        onclose: null as (() => void) | null,
+        objectStoreNames: { contains: (n: string) => this.data.has(n) },
+        createObjectStore: (n: string) => this.data.set(n, new Map()),
+        transaction: (_names: string | string[], mode: "readonly" | "readwrite") => {
+          if (db.gone || tab.refuseAll)
+            throw new DOMException("The database connection is closing.", "InvalidStateError");
+          return this.transaction(mode, tab);
+        },
+        close: () => {
+          db.gone = true;
+        },
+      };
+      return db;
     };
     const open = () => {
+      tab.opens++;
+      const db = connection();
       const req: Record<string, unknown> & { result: unknown } = { result: db };
+      let aborted = false;
+      req.transaction = { abort: () => (aborted = true) };
       queueMicrotask(() => {
-        (req.onupgradeneeded as (() => void) | undefined)?.();
+        const fail = () => {
+          req.error = new DOMException("The open failed.", "AbortError");
+          (req.onerror as (() => void) | undefined)?.();
+        };
+        if (tab.failOpens) return fail();
+        const oldVersion = this.data.size === 0 ? 0 : 3;
+        (req.onupgradeneeded as ((e: unknown) => void) | undefined)?.({ oldVersion });
+        if (aborted) {
+          this.data.clear();
+          return fail();
+        }
+        live = db;
         (req.onsuccess as (() => void) | undefined)?.();
       });
       return req;
     };
-    return { tab, indexedDB: { open } };
+    /** The browser drops this tab's connection, telling the page or not. */
+    const drop = (tell: boolean) => {
+      if (!live) return;
+      live.gone = true;
+      if (tell) live.onclose?.();
+    };
+    return { tab, drop, indexedDB: { open } };
   }
 
-  private transaction(mode: string, tab: { closed: boolean }) {
+  private transaction(mode: string, tab: { closed: boolean; dropNextWrite: boolean }) {
     const todo: (() => void)[] = [];
     const tx: Record<string, unknown> = {};
     const staged: (() => void)[] = [];
+    let refused = false;
     const request = (run: () => unknown) => {
       const req: Record<string, unknown> = {};
       todo.push(() => {
@@ -55,7 +90,10 @@ class Db {
       const os = this.data.get(n)!;
       return {
         get: (k: string) => request(() => os.get(k)),
-        put: (v: string, k: string) => staged.push(() => os.set(k, v)),
+        put: (v: string, k: string) => {
+          if (this.refuse?.(n, k)) refused = true;
+          staged.push(() => os.set(k, v));
+        },
         delete: (k: string) => staged.push(() => os.delete(k)),
         openCursor: () => {
           const rows = () => [...os];
@@ -79,9 +117,12 @@ class Db {
       () =>
         new Promise<void>((done) =>
           setTimeout(() => {
-            const failed = tab.closed || (mode === "readwrite" && this.failWrites);
-            if (!failed) {
-              while (todo.length) todo.shift()!();
+            // The connection goes with this write under way.
+            const cut = mode === "readwrite" && tab.dropNextWrite;
+            if (cut) tab.dropNextWrite = false;
+            const failed = cut || tab.closed || (mode === "readwrite" && this.failWrites);
+            if (!failed) while (todo.length) todo.shift()!();
+            if (!failed && !refused) {
               for (const w of staged) w();
               if (staged.length) {
                 this.writes++;
@@ -89,7 +130,9 @@ class Db {
               }
               (tx.oncomplete as (() => void) | undefined)?.();
             } else {
-              tx.error = new Error("the transaction failed");
+              tx.error = cut
+                ? new DOMException("The connection was closed.", "AbortError")
+                : new Error("the transaction failed");
               (tx.onerror as (() => void) | undefined)?.();
             }
             done();
@@ -175,8 +218,11 @@ export class Browser {
     return b;
   }
 
-  /** A new tab: its own modules and listeners, loaded from what is saved. */
-  async openTab() {
+  /**
+   * A new tab: its own modules and listeners, loaded from what is saved. `early`
+   * runs while it is still loading, as a component's first effect can.
+   */
+  async openTab(early?: (store: typeof import("@/store/useStore").useStore) => void) {
     const listeners = new Map<string, ((e: unknown) => void)[]>();
     const add = (type: string, fn: (e: unknown) => void) => listeners.set(type, [...(listeners.get(type) ?? []), fn]);
     const view = {
@@ -196,6 +242,7 @@ export class Browser {
     const pads = await import("@/store/pads");
     const readOnly = await import("@/lib/readOnly");
     const { useStore } = await import("@/store/useStore");
+    early?.(useStore);
     await vi.waitFor(() => {
       if (!useStore.persist.hasHydrated()) throw new Error("still loading");
     });
@@ -235,6 +282,9 @@ export class Browser {
       prose: (chId: string, d: StoryDoc = state().doc) => d.chapters.find((c) => c.id === chId)?.manuscript,
       type: (chId: string, text: string) => state().setManuscript(chId, text),
       save: () => persistence.saveNow(),
+      drop: conn.drop,
+      /** This tab's database connection: how often it was opened, and ways to refuse it. */
+      conn: conn.tab,
       /** Hear that another tab saved, and wait for it to be taken in. */
       hear: async () => {
         await vi.waitFor(

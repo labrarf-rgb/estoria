@@ -7290,3 +7290,29 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
   release is **v5 · build 53**, after v4 · build 166. `COUNT_FROM` in `vite.config.ts` holds that commit; the number
   still goes up by itself. A version without an entry there starts at 1, as before.
 - Label only: projects, Sync and the schema are unchanged. Android keeps its own numbering.
+
+### 2026-12-28 — Typing in long chapters, and saving that survives more
+
+- **Typing (`15759e3`):** in a long chapter the editor's drift check never settled, so it measured the hidden copy on
+  every frame, and each pause added another loop. It now repeats once per change. A 6,000-word chapter after 30 pauses:
+  187 ms a key before, 12 ms after; idle processor use from 100% to 0.
+- **Unbroken typing** is saved at least every 2 s (the map every 5 s). Before, nothing was saved until a pause.
+- **A dropped database connection** is reopened and the save retried once.
+- **Damaged projects:** one that won't load or convert is set aside with its manuscripts, pictures and crash text, and
+  the others open. It is tried again at every load. Opening a backup of it no longer overwrites newer writing, the
+  download holds everything kept, and Remove deletes nothing the download left out.
+- **Cleared storage** while Estoria is open is no longer read as every project deleted.
+- **Wording:** eight texts under "Couldn't be read" and on the recovery screen, approved by Ray.
+- **Tried and taken out:** repairing a record damaged while two tabs are open. It could save an older story map over a
+  newer one, so that case stays as it was.
+- **Code:** `EditLayer.tsx`, `idb.ts`, `pads.ts`, `persistence.ts`, `useStore.ts`, `ProjectsModal.tsx`, `Recovery.tsx`.
+  SPECS.md updated. No schema or file format change; Android is unaffected.
+- **Reviews (Opus):** several rounds by sessions that did not write the final code. The last small change (downloading a
+  damaged kept copy) was checked by reading it and by tests.
+- **Verified:** `npm test` 988, typecheck. In a real browser: text landed about every 2 s during nonstop typing in a
+  5,300-word chapter, and was all there after a reload. Ray tested the typing fix; Ray chose to release the saving
+  fixes without a full local test. Not tested: real Drive, Safari, Firefox, iPad, phones, a truly full disk.
+- **Still open:** Download and Remove can miss text another tab saved after the copy was made; the recovery screen can
+  lack its Download button until a reload; a phone save during a web upload is overwritten; a failed Drive backup
+  isn't retried until the next save or a reload.
+- **After release:** reload every open tab. Old forgotten copies may be listed once under "Couldn't be read".

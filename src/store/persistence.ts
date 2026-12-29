@@ -32,6 +32,7 @@ import {
   STORE_PROSE,
   writeAcross,
   readAcross,
+  sameDatabase,
   writeIfUnmoved,
   type CheckedWrite,
 } from "@/store/idb";
@@ -57,8 +58,9 @@ import {
   writeMapPad,
   writeProjects,
 } from "@/store/projects";
-import { padHash, claimPads, disownPads, dropSpilled, judgePad, ownPads, padOwners, spilled, TAB_ID, type PadEntry } from "@/store/pads";
+import { padHash, claimPads, disownPads, dropSpilled, judgePad, ownPads, padOwners, signPads, spilled, TAB_ID, type PadEntry } from "@/store/pads";
 import { mergeLibrary, same, type Library } from "@/store/tabMerge";
+import { forgetLastSynced } from "@/lib/syncBaseline";
 import type { PersistStorage } from "zustand/middleware";
 
 /**
@@ -352,6 +354,19 @@ type Shell = {
  * so the project's own id is free again; its own id, if even that copy could
  * not be made (and then that record is never written to); or `null` when there
  * was nothing to find — listed, but no record and no pad entry.
+ *
+ * Its manuscripts and pictures are copied with it (`textKeyOf`). They are kept
+ * under the project's id, so a backup opened under that id would write over them.
+ *
+ * The id is tried again at every load. A backup opened in its place loads, and
+ * the entry stays for as long as the copy holds something the project doesn't.
+ *
+ * One with no record but with manuscripts still stored has a copy of those alone,
+ * and `NO_RECORD` at `key`.
+ *
+ * The copies themselves say what must be on the list: a load lists any that it
+ * finds missing from it. So a copy goes only when the writer removes it, or when
+ * the project opens with everything in it (`dropCopy`).
  */
 export interface Quarantined {
   id: string;
@@ -359,6 +374,39 @@ export interface Quarantined {
   key: string | null;
   since: string;
 }
+
+const COPY_PREFIX = "__unreadable:";
+/** Where the manuscripts and pictures of the copy at `key` are. */
+const textKeyOf = (key: string): string => key.replace(COPY_PREFIX, "__unreadable-text:");
+/**
+ * In place of a record that wasn't there. Every copy has something at its key,
+ * because an older build's Remove deletes that and leaves the manuscripts copy:
+ * with nothing at the key, the copy was removed.
+ */
+const NO_RECORD = "";
+/** Every copy among the stored records, as an entry for it. */
+const copiesIn = (records: Map<string, string>): Quarantined[] =>
+  [...records]
+    .filter(([key]) => key.startsWith(COPY_PREFIX))
+    .map(([key, raw]) => {
+      const at = key.lastIndexOf(":");
+      const since = new Date(Number(key.slice(at + 1)));
+      return {
+        id: key.slice(COPY_PREFIX.length, at),
+        reason: raw === NO_RECORD ? "missing" : "unreadable",
+        key,
+        since: Number.isNaN(since.getTime()) ? "" : since.toISOString(),
+      };
+    });
+const entryKey = (q: Quarantined): string => q.key ?? `missing:${q.id}`;
+/**
+ * Whether nothing is left behind this entry: it was removed in another tab, or
+ * put back on the list by one that didn't know. `listed` is the project list.
+ */
+const isSpent = (q: Quarantined, records: Map<string, string>, listed: string[]): boolean =>
+  q.key && q.key !== q.id
+    ? !records.has(q.key) && (q.reason === "unreadable" || !records.has(textKeyOf(q.key)))
+    : !listed.includes(q.id) && !records.has(q.id);
 
 /**
  * Which layout this session saves in. Decided once, on load.
@@ -391,10 +439,29 @@ let layout: "split" | "blob" = "blob";
  */
 const SAVE_DEBOUNCE_MS = 500;
 const PAYLOAD_DEBOUNCE_MS = 200;
+/**
+ * The longest unbroken typing goes unsaved. Each key puts the timers above back,
+ * so without these someone who never paused had nothing saved, not even in the pads.
+ */
+const PAYLOAD_MAX_WAIT_MS = 2000;
+const SAVE_MAX_WAIT_MS = 5000;
 
 let pending: Stored | null = null;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let payloadTimer: ReturnType<typeof setTimeout> | null = null;
+/** When each timer must fire however long the typing goes on; null with nothing waiting. */
+let payloadDue: number | null = null;
+let saveDue: number | null = null;
+
+function cancelPayloadTimer(): void {
+  if (payloadTimer != null) clearTimeout(payloadTimer);
+  payloadTimer = payloadDue = null;
+}
+
+function cancelSaveTimer(): void {
+  if (saveTimer != null) clearTimeout(saveTimer);
+  saveTimer = saveDue = null;
+}
 
 /**
  * Whether the payloads are being kept in IndexedDB. Decided once, on load. When
@@ -408,6 +475,8 @@ let lastProse = new Map<string, string>();
 let lastImages = new Map<string, string>();
 /** Each project's map as IndexedDB holds it, by project id. */
 const lastProjectJson = new Map<string, string>();
+/** Projects whose record this tab has read whole, or wrote, and still holds. */
+const readWhole = new Set<string>();
 /**
  * The projects the last shell listed. A project leaves this set only by being
  * absent from a later snapshot, which is what `deleteProject` does — and that
@@ -417,6 +486,32 @@ let lastIndex = new Set<string>();
 /** The last shell written or read, so a quarantine change can rewrite it. */
 let lastShell: Shell | null = null;
 let quarantined: Quarantined[] = [];
+/** Entries this tab has taken off the list, by `entryKey`: another tab's list must not bring them back. */
+const settledEntries = new Set<string>();
+/** Projects whose damaged data could not be copied aside: nothing under their ids may be written or removed. */
+const pinnedIds = (): Set<string> => new Set(quarantined.filter((q) => q.key === q.id).map((q) => q.id));
+/**
+ * The records behind the projects set aside, by id. They stay listed and stay in
+ * the database, and some still parse, so catching up with another tab must know
+ * not to take one for a project that tab added.
+ */
+let damaged = new Map<string, string>();
+/**
+ * Projects with something stored that this tab could not load. What a crash left
+ * in the pads for them is nobody's yet: it stays there for the day they do.
+ */
+let unloaded = new Set<string>();
+/** Projects to check like those (`isUnseen`), though this tab holds a map of them. */
+const uncopied = new Set<string>();
+/** Projects whose copy the writer removed here, when it held all that is stored of them: not to be copied again. */
+const released = new Set<string>();
+/**
+ * Whether something is stored for this project that this tab never took in, so
+ * that saving a project with its id (a backup, say) could write over the only copy.
+ */
+const isUnseen = (id: string): boolean =>
+  !released.has(id) &&
+  (uncopied.has(id) || (!readWhole.has(id) && (lastProjectJson.has(id) || unloaded.has(id))));
 const quarantineListeners = new Set<() => void>();
 /**
  * Set when a write fails, cleared when one succeeds.
@@ -614,17 +709,26 @@ function announce(): void {
 const changed = (kind: string, key: string, value: string, saved: Map<string, string>) =>
   saved.get(key) !== value && quiet.get(kind + key) !== value;
 
-function dirtyOf(split: Split) {
+/** `refused`: projects left out because what they would write over couldn't be copied. */
+function dirtyOf(split: Split, refused: Set<string> = new Set()) {
   const prose = new Map<string, string>();
   const images = new Map<string, string>();
   const maps = new Map<string, string>();
-  for (const [k, v] of split.prose) if (changed("p", k, v, lastProse)) prose.set(k, v);
-  for (const [k, v] of split.images) if (changed("i", k, v, lastImages)) images.set(k, v);
   // A live project on a pinned id — one whose damaged record could not be
   // copied aside — cannot be written without destroying that record. It is
-  // not written, and the footer says so rather than claiming it saved.
-  const pinned = new Set(quarantined.filter((q) => q.key === q.id).map((q) => q.id));
+  // not written, and the footer says so rather than claiming it saved. Nor are
+  // its manuscripts and pictures, which would replace the damaged one's.
+  const pinned = new Set([...pinnedIds(), ...refused]);
   let blocked = false;
+  const lift = (kind: string, from: Map<string, string>, saved: Map<string, string>, into: Map<string, string>) => {
+    for (const [k, v] of from) {
+      if (!changed(kind, k, v, saved)) continue;
+      if (pinned.size && pinned.has(projectOf(k))) blocked = true;
+      else into.set(k, v);
+    }
+  };
+  lift("p", split.prose, lastProse, prose);
+  lift("i", split.images, lastImages, images);
   for (const [id, d] of split.docs) {
     const json = jsonOf(d);
     if (!changed("m", id, json, lastProjectJson)) continue;
@@ -634,8 +738,12 @@ function dirtyOf(split: Split) {
   return { prose, images, maps, blocked };
 }
 
+/** The snapshot last put in the pads, and whether its records were too. */
+let padded: { src: Stored; maps: boolean } | null = null;
+
 /** The synchronous half of a save: what is in flight, somewhere a closed tab keeps it. */
 function padNow(split: Split, maps: boolean): void {
+  padded = { src: split.src, maps: maps || (padded?.src === split.src && padded.maps) };
   const dirty = dirtyOf(split);
   ownPads(dirty.prose, readPad(), (k) => lastProse.get(k), (k) => k);
   writePad(dirty.prose);
@@ -668,8 +776,9 @@ function shellIds(split: Split): { mine: string[]; deleted: string[] } {
   const { doc, projectStash } = split.stripped.state;
   const mine = [doc.id, ...Object.keys(projectStash ?? {}).filter((id) => id !== doc.id)];
   const live = new Set(mine);
-  const setAside = new Set(quarantined.map((q) => q.id));
-  return { mine, deleted: [...lastIndex].filter((id) => !live.has(id) && !setAside.has(id)) };
+  // One set aside was never in `lastIndex`, unless a backup has been opened in its place.
+  const pinned = pinnedIds();
+  return { mine, deleted: [...lastIndex].filter((id) => !live.has(id) && !pinned.has(id)) };
 }
 
 /**
@@ -695,13 +804,16 @@ function writeShell(split: Split, removing: boolean): Promise<void> {
     ...mine.filter((id) => !gone(id)),
     ...[...listed].filter((id) => !mine.includes(id) && !(removing && deleted.includes(id))),
   ];
+  // One another tab set aside stays listed: it is the only way to its copy.
+  const known = new Set([...quarantined.map(entryKey), ...settledEntries]);
+  const setAside = [...quarantined, ...(stored?.quarantined ?? []).filter((q) => !known.has(entryKey(q)))];
   const shell: Shell = {
     layout: 2,
     version: split.stripped.version,
     state: prefs,
     activeProjectId: doc.id,
     projectIds,
-    ...(quarantined.length ? { quarantined } : {}),
+    ...(setAside.length ? { quarantined: setAside } : {}),
   };
   lastShell = shell;
   return activeAdapter.saveShell(JSON.stringify(shell));
@@ -725,24 +837,30 @@ async function landSplit(maps: boolean): Promise<boolean> {
         return false;
       }
     );
-  for (let attempt = 0; attempt < 3; attempt++) {
+  const refused = new Set<string>();
+  for (let attempt = 0; attempt < 4; attempt++) {
     if (storedToken() !== seenToken && !(await caughtUp())) return false;
     const value = pending;
     const split = currentSplit();
     if (!value || !split) return true;
-    const { prose, images, maps: records, blocked } = dirtyOf(split);
+    const { prose, images, maps: records, blocked } = dirtyOf(split, refused);
     const { deleted } = shellIds(split);
-    const doomed = new Set(maps ? deleted : []);
-    const staleProse = staleKeys(split.prose, new Set(lastProse.keys()), split.projectIds).filter((k) => !unnamed.has(k));
+    const doomed = new Set(maps ? deleted.filter((id) => !refused.has(id)) : []);
+    const pinned = new Set([...pinnedIds(), ...refused]);
+    const mayGo = (k: string) => !unnamed.has(k) && !(pinned.size && pinned.has(projectOf(k)));
+    const staleProse = staleKeys(split.prose, new Set(lastProse.keys()), split.projectIds).filter(mayGo);
     staleProse.push(...[...lastProse.keys()].filter((k) => doomed.has(projectOf(k))));
     // A new chapter's text goes down with the record that names it, in one
     // transaction, so another tab can never find it unnamed and save over it.
     // Removals wait for the record too.
     if (!maps) {
-      for (const k of [...prose.keys()]) if (!isNamed(k)) prose.delete(k);
+      for (const k of [...prose.keys()]) if (!isNamed(k) || isUnseen(projectOf(k))) prose.delete(k);
+      for (const k of [...images.keys()]) if (isUnseen(projectOf(k))) images.delete(k);
       staleProse.length = 0;
     }
-    const staleImages = staleKeys(split.images, new Set(lastImages.keys()), split.projectIds).filter((k) => !unnamed.has(k));
+    const staleImages = staleKeys(split.images, new Set(lastImages.keys()), split.projectIds).filter(
+      (k) => mayGo(k) && (maps || !isUnseen(projectOf(k)))
+    );
     staleImages.push(...[...lastImages.keys()].filter((k) => doomed.has(projectOf(k))));
     const writes: CheckedWrite[] = [];
     const add = (store: string, key: string, was: string | undefined, next: string | undefined) =>
@@ -756,10 +874,24 @@ async function landSplit(maps: boolean): Promise<boolean> {
       for (const id of doomed) add(STORE_PROJECTS, id, lastProjectJson.get(id), undefined);
     }
 
+    // Typed on since the pads were written: they must hold what is about to be
+    // saved, or a crash straight after would leave older text in them that reads
+    // as another tab's.
+    if (padded?.src !== split.src || (maps && !padded.maps)) padNow(split, maps);
+
     let ok: boolean;
+    let kept: Quarantined[] = [];
     try {
+      const over = new Set(writes.map((w) => (w.store === STORE_PROJECTS ? w.key : projectOf(w.key))).filter(isUnseen));
+      if (over.size) kept = await keepStored(over, split, writes);
       ok = await writeIfUnmoved(writes);
     } catch {
+      // No room for the copies: those projects are not saved over what is stored,
+      // and the rest are.
+      if (kept.length && refused.size === 0) {
+        kept.forEach((q) => refused.add(q.id));
+        continue;
+      }
       // The pads still hold the text and are deliberately not cleared, so the
       // words survive the failure — but the writer is told.
       if (prose.size || staleProse.length) proseFailed = true;
@@ -774,6 +906,7 @@ async function landSplit(maps: boolean): Promise<boolean> {
       continue;
     }
 
+    if (kept.length) setQuarantined([...quarantined, ...kept]);
     for (const [k, v] of prose) lastProse.set(k, v);
     for (const k of staleProse) lastProse.delete(k);
     for (const [k, v] of images) lastImages.set(k, v);
@@ -790,8 +923,18 @@ async function landSplit(maps: boolean): Promise<boolean> {
     let shellOk = true;
     if (maps) {
       for (const id of [...records.keys(), ...doomed]) quiet.delete("m" + id);
-      for (const [id, v] of records) lastProjectJson.set(id, v);
-      for (const id of doomed) lastProjectJson.delete(id);
+      for (const [id, v] of records) {
+        lastProjectJson.set(id, v);
+        readWhole.add(id);
+      }
+      for (const id of doomed) {
+        lastProjectJson.delete(id);
+        readWhole.delete(id);
+      }
+      for (const id of [...records.keys(), ...doomed]) {
+        uncopied.delete(id);
+        released.delete(id);
+      }
       clearMapPad(records);
       dropSpilled(spilled().filter((e) => e.key.startsWith("m:") && lastProjectJson.get(e.key.slice(2)) === e.value));
       disownPads([...records.keys()].filter((id) => !(id in readMapPad())).map((id) => `m:${id}`));
@@ -822,6 +965,75 @@ async function landSplit(maps: boolean): Promise<boolean> {
   return false;
 }
 
+/** Whether each of a project's stored manuscripts and pictures is in one of these copies, or in `live`. */
+function isHeld(
+  id: string,
+  prose: Map<string, string>,
+  images: Map<string, string>,
+  copies: KeptText[],
+  live?: Pick<Split, "prose" | "images">
+): boolean {
+  // A copy made while a crash's text was in the pads has that, not the older
+  // text it was written over.
+  const laid = layPads(
+    new Map(),
+    prose,
+    (e) => !e.key.startsWith("m:") && projectOf(e.key) === id && e.owner?.tab !== TAB_ID
+  ).prose;
+  const has = (kind: keyof KeptText, k: string, v: string | undefined) =>
+    copies.some((t) => t[kind].some(([key, value]) => key === k && value === v));
+  return (
+    [...prose].every(
+      ([k, v]) =>
+        projectOf(k) !== id ||
+        live?.prose.get(k) === v ||
+        has("prose", k, v) ||
+        (laid.get(k) !== v && has("prose", k, laid.get(k)))
+    ) && [...images].every(([k, v]) => projectOf(k) !== id || live?.images.get(k) === v || has("images", k, v))
+  );
+}
+
+/**
+ * Before a save writes over what is stored for these projects: every manuscript,
+ * picture and record it would replace or delete must be in the project being
+ * saved, or in a copy. Adds to `writes` a new copy of each project where that
+ * isn't so, and a check that the copies relied on are still there, so all of it
+ * lands in one transaction. Returns the new copies' entries.
+ */
+async function keepStored(ids: Set<string>, live: Split, writes: CheckedWrite[]): Promise<Quarantined[]> {
+  const records = (await readAcross([STORE_PROJECTS])).get(STORE_PROJECTS)!;
+  const made: Quarantined[] = [];
+  for (const id of ids) {
+    const of = (m: Map<string, string>) => new Map([...m].filter(([k]) => projectOf(k) === id));
+    const raw = lastProjectJson.get(id);
+    const prose = of(lastProse);
+    const images = of(lastImages);
+    const copies = copiesIn(records).filter((q) => q.id === id);
+    const texts = copies.map((q) => records.get(textKeyOf(q.key!))).filter((t) => t !== undefined);
+    // A copy that is damaged itself holds nothing.
+    const held = texts.map(readKept).filter((t) => t !== null);
+    const doc = live.docs.get(id);
+    const safe =
+      (raw === undefined || (doc && jsonOf(doc) === raw) || copies.some((q) => records.get(q.key!) === raw)) &&
+      isHeld(id, prose, images, held, live);
+    if (safe) {
+      for (const key of copies.flatMap((q) => [q.key!, textKeyOf(q.key!)])) {
+        const value = records.get(key);
+        if (value !== undefined) writes.push({ store: STORE_PROJECTS, key, was: value, next: value });
+      }
+      continue;
+    }
+    let at = Date.now();
+    while (records.has(`${COPY_PREFIX}${id}:${at}`)) at++;
+    const key = `${COPY_PREFIX}${id}:${at}`;
+    const text = textCopy(id, { prose, images });
+    writes.push({ store: STORE_PROJECTS, key, was: undefined, next: raw ?? NO_RECORD });
+    if (text !== undefined) writes.push({ store: STORE_PROJECTS, key: textKeyOf(key), was: undefined, next: text });
+    made.push({ id, reason: raw === undefined ? "missing" : "unreadable", key, since: new Date(at).toISOString() });
+  }
+  return made;
+}
+
 let chain: Promise<unknown> = Promise.resolve();
 let working = 0;
 
@@ -844,10 +1056,7 @@ function markSavedIfClean(): void {
 
 /** Both payloads, on the shared short timer. */
 function flushPayloads(): void {
-  if (payloadTimer != null) {
-    clearTimeout(payloadTimer);
-    payloadTimer = null;
-  }
+  cancelPayloadTimer();
   if (!writesArmed || layout !== "split") return;
   const split = currentSplit();
   if (!split || !payloadsEnabled) return;
@@ -856,10 +1065,7 @@ function flushPayloads(): void {
 }
 
 function flushMap(): Promise<boolean> {
-  if (saveTimer != null) {
-    clearTimeout(saveTimer);
-    saveTimer = null;
-  }
+  cancelSaveTimer();
   if (!writesArmed) return Promise.resolve(pending === null);
   const split = currentSplit();
   if (!split) return chain.then(() => !(proseFailed || imagesFailed || mapFailed || shellFailed));
@@ -972,10 +1178,7 @@ export async function saveNow(): Promise<boolean> {
   // Until a load has succeeded nothing here is ever written, so there is no
   // save to wait for. The app shows no Sync then either.
   if (!writesArmed) return true;
-  if (payloadTimer != null) {
-    clearTimeout(payloadTimer);
-    payloadTimer = null;
-  }
+  cancelPayloadTimer();
   return flushMap();
 }
 
@@ -987,8 +1190,8 @@ export const movedElsewhere = (): boolean =>
   writesArmed &&
   layout === "split" &&
   (storedToken() !== seenToken ||
-    Object.values(padOwners()).some((o) => o.tab !== TAB_ID) ||
-    spilled().some((e) => e.owner && e.owner.tab !== TAB_ID));
+    Object.entries(padOwners()).some(([key, o]) => o.tab !== TAB_ID && !unloaded.has(padProject(key))) ||
+    spilled().some((e) => e.owner && e.owner.tab !== TAB_ID && !unloaded.has(padProject(e.key))));
 
 /** Take in what other tabs have saved, then save: before any Sync reads the project. */
 export async function settle(): Promise<boolean> {
@@ -1056,12 +1259,34 @@ async function catchUpHere(): Promise<void> {
   throw new Error("The other tab's version couldn't be saved in this browser, so nothing was changed.");
 }
 
+/** Whether a stored record can be read and taken apart. */
+function isWhole(raw: string | undefined): boolean {
+  try {
+    splitDoc(JSON.parse(raw!) as StoryDoc);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * For a project put back from what was left of it: its chapters may be older or
+ * empty. Matched with the last agreement, that would read as this device's edit
+ * and be written over the file, so Sync is made to ask instead.
+ */
+function unagree(id: string): void {
+  forgetLastSynced("folder", id);
+  forgetLastSynced("drive", id);
+}
+
 async function catchUpPass(): Promise<boolean> {
   const token = storedToken();
   if (!host || !writesArmed || layout !== "split") return true;
   const dead = await deadTabs();
   const read = await readAcross([STORE_PROJECTS, STORE_PROSE, STORE_IMAGES]);
   const records = read.get(STORE_PROJECTS)!;
+  // Emptied, not caught up with: nothing missing from it was deleted by anyone.
+  if (!sameDatabase(records)) throw new Error("The database was replaced");
   const prose = read.get(STORE_PROSE)!;
   const images = read.get(STORE_IMAGES)!;
   let shell: Shell | null = null;
@@ -1080,7 +1305,7 @@ async function catchUpPass(): Promise<boolean> {
     const out = new Map<string, StoryDoc>();
     for (const id of list) {
       const raw = rec.get(id);
-      if (raw === undefined) continue;
+      if (raw === undefined || damaged.get(id) === raw) continue;
       try {
         out.set(id, pictured(raw, text, pics));
       } catch {
@@ -1091,12 +1316,20 @@ async function catchUpPass(): Promise<boolean> {
   };
   const base = docs(lastProjectJson, lastProse, lastImages, lastIndex);
   const theirs = docs(left.records, left.prose, images, ids);
-  left.both.push(...homeless(left.laidText, theirs));
-
-  // Merged with what the store holds this instant. Nothing has been moved yet:
-  // a copy this owes is saved first, and everything is read again.
   const state = host.read();
   const next = mergeLibrary(base, docsOfState(state), theirs, state.doc.id);
+  // Removed in another tab, or the damaged one that couldn't be copied is gone.
+  const spent = quarantined.filter(
+    (q) => isSpent(q, records, ids) || (q.key === q.id && records.has(q.id) && records.get(q.id) !== damaged.get(q.id))
+  );
+  const listed = quarantined.filter((q) => !spent.includes(q));
+  left.both.push(...homeless(left.laidText, theirs));
+  const notRead = new Set(
+    [...ids, ...listed.map((q) => q.id)].filter((id) => !theirs.has(id) && (records.has(id) || listed.some((q) => q.id === id)))
+  );
+
+  // Nothing has been moved yet: a copy this owes is saved first, and everything
+  // is read again.
   const made = next.made.map((m) => ({ fresh: m.copy, key: `${m.of.id}:${padHash(JSON.stringify(m.of))}` }));
   const owed = made.filter((m) => !theirs.has(madeCopies.get(m.key)?.id ?? ""));
   if (owed.length) {
@@ -1113,14 +1346,36 @@ async function catchUpPass(): Promise<boolean> {
     next.dirty.delete(fresh.id);
   }
 
-  left.commit();
+  unloaded = notRead;
+  left.commit((id) => !notRead.has(id));
+  for (const id of notRead) left.applied.delete(id);
+  if (spent.length) {
+    spent.forEach((q) => settledEntries.add(entryKey(q)));
+    setQuarantined(listed);
+  }
+  // Text that turned up for a project with no record is nobody's yet, listed or not.
+  for (const [now, before] of [[prose, lastProse], [images, lastImages]])
+    for (const [k, v] of now) {
+      const id = projectOf(k);
+      if (records.has(id) || before.get(k) === v) continue;
+      uncopied.add(id);
+      released.delete(id);
+    }
   lastProse = new Map(prose);
   lastImages = new Map(images);
   noteUnnamed(theirs.values());
   for (const id of new Set([...lastProjectJson.keys(), ...ids])) {
     const raw = records.get(id);
-    if (raw === undefined) lastProjectJson.delete(id);
-    else lastProjectJson.set(id, raw);
+    if (raw === undefined) {
+      lastProjectJson.delete(id);
+      readWhole.delete(id);
+      continue;
+    }
+    lastProjectJson.set(id, raw);
+    // A closed tab's pad may be what was read, over a record that can't be.
+    if (theirs.has(id) && (left.records.get(id) === raw || isWhole(raw))) readWhole.add(id);
+    // Dropped here because its record can't be read: a backup of it is written over something unseen.
+    else if (!theirs.has(id) && !next.docs.has(id)) readWhole.delete(id);
   }
   lastIndex = new Set(theirs.keys());
   quiet = new Map();
@@ -1185,9 +1440,8 @@ function onlyCounts(pad: string, saved: string | undefined): boolean {
 /** Test only: a closed tab runs nothing more. */
 export function haltForTests(): void {
   writesArmed = false;
-  if (payloadTimer != null) clearTimeout(payloadTimer);
-  if (saveTimer != null) clearTimeout(saveTimer);
-  payloadTimer = saveTimer = null;
+  cancelPayloadTimer();
+  cancelSaveTimer();
 }
 
 /**
@@ -1246,6 +1500,8 @@ function homeless(entries: PadEntry[], docs: Map<string, StoryDoc>): PadEntry[] 
   });
 }
 
+const padProject = (key: string): string => (key.startsWith("m:") ? key.slice(2) : projectOf(key));
+
 /** Moved-aside entries this tab has taken in, to drop once it has saved them. */
 let takenIn: PadEntry[] = [];
 
@@ -1257,15 +1513,17 @@ let takenIn: PadEntry[] = [];
 function layPads(
   records: Map<string, string>,
   prose: Map<string, string>,
-  wanted: (e: PadEntry) => boolean
+  wanted: (e: PadEntry) => boolean,
+  /** Projects with no record: where nothing is stored either, there is nothing to keep an entry beside. */
+  lost: (project: string) => boolean = () => false
 ): {
   records: Map<string, string>;
   prose: Map<string, string>;
   both: PadEntry[];
   applied: Set<string>;
   laidText: PadEntry[];
-  /** Takes over the entries laid. Until it runs, the pads are as they were. */
-  commit: () => void;
+  /** Takes over the entries laid, of the projects `mine` allows. Until it runs, the pads are as they were. */
+  commit: (mine?: (project: string) => boolean) => void;
 } {
   const owners = padOwners();
   const aside = spilled();
@@ -1275,7 +1533,7 @@ function layPads(
     ...Object.entries(readPad()).map(([key, value]) => ({ key, value, owner: owners[key] })),
     ...Object.entries(readMapPad()).map(([id, value]) => ({ key: `m:${id}`, value, owner: owners[`m:${id}`] })),
   ];
-  const out = { records: new Map(records), prose: new Map(prose), both: [] as PadEntry[], applied: new Set<string>(), laidText: [] as PadEntry[], commit: () => {} };
+  const out = { records: new Map(records), prose: new Map(prose), both: [] as PadEntry[], applied: new Set<string>(), laidText: [] as PadEntry[], commit: (_mine?: (project: string) => boolean) => {} };
   let taken: PadEntry[] = [];
   let claimed: { entry: PadEntry; saved: string | undefined }[] = [];
   const laid = new Map<string, PadEntry>();
@@ -1286,6 +1544,7 @@ function layPads(
     const saved = (map ? records : prose).get(key);
     let verdict = judgePad(e, saved);
     if (map && verdict === "both" && onlyCounts(e.value, saved)) verdict = "drop";
+    if (verdict === "both" && saved === undefined && lost(padProject(e.key))) verdict = "apply";
     if (verdict === "apply") {
       const earlier = laid.get(e.key);
       if (earlier) {
@@ -1303,10 +1562,11 @@ function layPads(
     } else if (verdict === "both") out.both.push(e);
     else if (aside.includes(e)) done.push(e);
   }
-  out.commit = () => {
-    takenIn.push(...taken);
-    claimPads(claimed);
-    dropSpilled(done);
+  out.commit = (mine = () => true) => {
+    const ok = (e: PadEntry) => mine(padProject(e.key));
+    takenIn.push(...taken.filter(ok));
+    claimPads(claimed.filter((c) => ok(c.entry)));
+    dropSpilled(done.filter(ok));
   };
   out.laidText = [...laid.values()].filter((e) => !e.key.startsWith("m:"));
   return out;
@@ -1325,7 +1585,7 @@ async function keepBoth(
   if (entries.length === 0 || !host) return;
   const byProject = new Map<string, PadEntry[]>();
   for (const e of entries) {
-    const id = e.key.startsWith("m:") ? e.key.slice(2) : projectOf(e.key);
+    const id = padProject(e.key);
     if (docs.has(id)) byProject.set(id, [...(byProject.get(id) ?? []), e]);
   }
   const copies: StoryDoc[] = [];
@@ -1503,16 +1763,68 @@ function setQuarantined(next: Quarantined[]): void {
 
 /** The raw data of a set-aside project, for download. `undefined` if there is none. */
 export async function readQuarantinedRaw(q: Quarantined): Promise<string | undefined> {
-  if (!q.key) return undefined;
-  return readProjectRaw(q.key);
+  return (await contentsOf(q)).raw;
+}
+
+/** Everything kept of a set-aside project: from its copy, or from where it lies if there is none. */
+async function contentsOf(q: Quarantined): Promise<KeptText & { raw?: string; broken?: string }> {
+  if (q.key && q.key !== q.id) {
+    const [raw, text] = await Promise.all([readProjectRaw(q.key), readProjectRaw(textKeyOf(q.key))]);
+    const kept = text === undefined ? { prose: [], images: [] } : readKept(text);
+    return { raw: raw || undefined, ...(kept ?? { prose: [], images: [], broken: text }) };
+  }
+  const read = await readAcross([STORE_PROJECTS, STORE_PROSE, STORE_IMAGES]);
+  const record = read.get(STORE_PROJECTS)!.get(q.id);
+  const lost = record === undefined;
+  // Listed as not found, and there now: somebody's project, not something kept.
+  if (!q.key && !lost) return { prose: [], images: [] };
+  const laid = layPads(
+    new Map(),
+    read.get(STORE_PROSE)!,
+    (e) => !e.key.startsWith("m:") && projectOf(e.key) === q.id,
+    () => lost
+  );
+  const text = textCopy(q.id, { prose: laid.prose, images: read.get(STORE_IMAGES)! }, lost ? laid.both : []);
+  return { raw: record ?? readMapPad()[q.id], ...(text ? (JSON.parse(text) as KeptText) : { prose: [], images: [] }) };
 }
 
 /**
- * Hand a set-aside project's raw data to the writer as a file. `false` when
+ * A set-aside project as a file: its raw data with its manuscripts and pictures
+ * put back, so it opens like any project if it can be read at all. If it can't,
+ * they are listed beside the raw data. If the copy of them is damaged itself, it
+ * is given as it is. `undefined` if there is none.
+ */
+export async function readQuarantinedFile(q: Quarantined): Promise<string | undefined> {
+  const { raw, prose, images, broken } = await contentsOf(q);
+  if (broken) return JSON.stringify({ record: raw, manuscriptsAndPictures: broken }, null, 2);
+  if (prose.length === 0 && images.length === 0) return raw;
+  let record: unknown = raw;
+  try {
+    record = JSON.parse(raw!);
+    const whole = mergeImages(mergeProse(record as StoryDoc, new Map(prose)), new Map(images));
+    const placed = splitDoc(whole);
+    if (prose.every(([k, v]) => placed.prose.get(k) === v) && images.every(([k, v]) => placed.images.get(k) === v))
+      return JSON.stringify(whole, null, 2);
+  } catch {
+    // Too damaged to put together.
+  }
+  const manuscripts = prose.map(([k, text]) => {
+    try {
+      const [, book, version, chapter] = JSON.parse(k) as string[];
+      return { book, version, chapter, text };
+    } catch {
+      return { chapter: k, text };
+    }
+  });
+  return JSON.stringify({ manuscripts, record, pictures: Object.fromEntries(images) }, null, 2);
+}
+
+/**
+ * Hand a set-aside project's data to the writer as a file. `false` when
  * there is none to give (it was listed but never found).
  */
 export async function downloadQuarantined(q: Quarantined): Promise<boolean> {
-  const raw = await readQuarantinedRaw(q);
+  const raw = await readQuarantinedFile(q);
   if (raw === undefined) return false;
   const url = URL.createObjectURL(new Blob([raw], { type: "application/json" }));
   const a = document.createElement("a");
@@ -1527,29 +1839,79 @@ export async function downloadQuarantined(q: Quarantined): Promise<boolean> {
 
 /**
  * Remove a set-aside project for good — the writer's explicit choice, behind a
- * confirm. Its raw copy goes; if no live project has since taken its id, so do
- * the record at that id and every manuscript and picture keyed to it.
+ * confirm. Its copy goes, and it leaves the project list.
+ *
+ * What it was copied from goes only where it is still exactly what the download
+ * holds, and not at all if a project has since taken the id, here or in another
+ * tab. Manuscripts whose record was never found are left where they are.
  */
-export async function discardQuarantined(q: Quarantined): Promise<void> {
-  const takenBack = lastIndex.has(q.id);
-  const projectDeletes = new Set<string>();
-  if (q.key && q.key !== q.id) projectDeletes.add(q.key);
-  if (!takenBack) projectDeletes.add(q.id);
-  const proseGone = takenBack ? [] : [...lastProse.keys()].filter((k) => projectOf(k) === q.id);
-  const imagesGone = takenBack ? [] : [...lastImages.keys()].filter((k) => projectOf(k) === q.id);
-  await writeAcross({
-    [STORE_PROJECTS]: { deletes: projectDeletes },
-    [STORE_PROSE]: { deletes: proseGone },
-    [STORE_IMAGES]: { deletes: imagesGone },
+export function discardQuarantined(q: Quarantined): Promise<void> {
+  return queued(async () => {
+    const kept = await contentsOf(q);
+    const read = await readAcross([STORE_PROJECTS, STORE_PROSE, STORE_IMAGES]);
+    const records = read.get(STORE_PROJECTS)!;
+    if (!sameDatabase(records)) throw new Error("The database was replaced");
+    const list = () => JSON.parse(localStorage.getItem(SHELL_KEY) ?? "null") as Shell | null;
+    // Another entry that is itself what is stored. One with a copy needs none of it.
+    const other = (x: Quarantined) => x.id === q.id && x.key === x.id && entryKey(x) !== entryKey(q);
+    const there = records.get(q.id);
+    // One that couldn't be copied is read from where it lies, so what lies there proves nothing.
+    // One with no copy was missing, so a record there now is somebody's project.
+    const original = q.key === q.id ? damaged.get(q.id) : q.key ? kept.raw : undefined;
+    const taken =
+      (host !== null && docsOfState(host.read()).has(q.id)) ||
+      (there !== undefined && there !== original) ||
+      [...quarantined, ...(list()?.quarantined ?? [])].some(other);
+
+    const writes: CheckedWrite[] = [];
+    const remove = (store: string, key: string, was = read.get(store)!.get(key)) => {
+      if (was !== undefined) writes.push({ store, key, was, next: undefined });
+    };
+    if (q.key && q.key !== q.id) {
+      remove(STORE_PROJECTS, q.key);
+      remove(STORE_PROJECTS, textKeyOf(q.key));
+    }
+    if (!taken) {
+      remove(STORE_PROJECTS, q.id);
+      if (q.reason !== "missing") {
+        for (const [k, v] of kept.prose) if (read.get(STORE_PROSE)!.get(k) === v) remove(STORE_PROSE, k);
+        for (const [k, v] of kept.images) if (read.get(STORE_IMAGES)!.get(k) === v) remove(STORE_IMAGES, k);
+      }
+    }
+    // Removing a notice with no copy says nothing about text that turned up since.
+    const all =
+      (there === undefined || there === original) &&
+      isHeld(q.id, read.get(STORE_PROSE)!, read.get(STORE_IMAGES)!, q.key ? [kept] : []);
+    if (!(await writeIfUnmoved(writes))) throw new Error("It changed while it was being removed");
+    if (all) released.add(q.id);
+
+    if (!taken) {
+      for (const w of writes) (w.store === STORE_PROSE ? lastProse : lastImages).delete(w.key);
+      lastProjectJson.delete(q.id);
+      readWhole.delete(q.id);
+      damaged.delete(q.id);
+      const text = new Map(kept.prose);
+      dropPadEntries(
+        [
+          ...Object.entries(readPad()).map(([key, value]) => ({ key, value })),
+          ...Object.entries(readMapPad()).map(([id, value]) => ({ key: `m:${id}`, value })),
+          ...spilled(),
+        ].filter((e) => padProject(e.key) === q.id && (e.key.startsWith("m:") ? kept.raw : text.get(e.key)) === e.value)
+      );
+    }
+    settledEntries.add(entryKey(q));
+    setQuarantined(quarantined.filter((x) => entryKey(x) !== entryKey(q)));
+    // The list as it is now, which another tab may have added to.
+    const shell = list();
+    if (shell) {
+      const { quarantined: was = [], ...rest } = shell;
+      const left = was.filter((x) => entryKey(x) !== entryKey(q));
+      const projectIds = taken ? shell.projectIds : shell.projectIds.filter((id) => id !== q.id);
+      lastShell = { ...rest, projectIds, ...(left.length ? { quarantined: left } : {}) };
+      await activeAdapter.saveShell(JSON.stringify(lastShell));
+    }
+    announce();
   });
-  for (const k of proseGone) lastProse.delete(k);
-  for (const k of imagesGone) lastImages.delete(k);
-  setQuarantined(quarantined.filter((x) => x !== q));
-  if (lastShell && writesArmed) {
-    const { quarantined: _old, ...rest } = lastShell;
-    lastShell = { ...rest, ...(quarantined.length ? { quarantined } : {}) };
-    await activeAdapter.saveShell(JSON.stringify(lastShell));
-  }
 }
 
 // ---- Loading -----------------------------------------------------------------
@@ -1558,6 +1920,9 @@ type LoadResult = { value: Stored | null } | { failure: LoadFailure };
 
 /** Keep a copy of something unparseable before anything else touches its key. */
 function setAside(raw: string): string | null {
+  // Each reload of a recovery screen comes through here with the same text.
+  const already = readUnreadableBackups().find((b) => b.raw === raw);
+  if (already) return already.key;
   const savedAs = `${UNREADABLE_KEY}:${Date.now()}`;
   try {
     localStorage.setItem(savedAs, raw);
@@ -1572,17 +1937,26 @@ function setAside(raw: string): string | null {
  * IndexedDB holds **before** the pad is applied, so a pad entry that never
  * reached IndexedDB reads as dirty and is written on the next save.
  */
-async function loadPayloads(): Promise<{ prose: Map<string, string>; images: Map<string, string> }> {
+async function loadPayloads(lost?: (project: string) => boolean): Promise<{
+  prose: Map<string, string>;
+  images: Map<string, string>;
+  /** Manuscripts a crash left that can't go over what is stored. */
+  both: PadEntry[];
+  /** Takes over the pad entries laid, of the projects that loaded. */
+  commit: (loaded?: (project: string) => boolean) => void;
+}> {
   const [stored, storedImages] = await Promise.all([loadAllProse(), loadAllImages()]);
   lastProse = new Map(stored);
   lastImages = new Map(storedImages);
-  const laid = layPads(new Map(), stored, (e) => !e.key.startsWith("m:"));
-  laid.commit();
+  const laid = layPads(new Map(), stored, (e) => !e.key.startsWith("m:"), lost);
   keptAside.push(...laid.both);
   keptText = laid.prose;
   laidText = laid.laidText;
-  if (laid.applied.size) recovered = true;
-  return { prose: laid.prose, images: storedImages };
+  const commit = (loaded = (_project: string) => true) => {
+    laid.commit(loaded);
+    if ([...laid.applied].some(loaded)) recovered = true;
+  };
+  return { prose: laid.prose, images: storedImages, both: laid.both, commit };
 }
 
 /** Pad entries the load found it couldn't lay over the saved copy. */
@@ -1593,6 +1967,87 @@ let keptText = new Map<string, string>();
 let laidText: PadEntry[] = [];
 /** The load took text from a pad, which is in no record yet. */
 let recovered = false;
+
+/**
+ * One stored project made whole: its writing and pictures put back, and brought
+ * up to the current schema if it was stored under an older one. Throws if any of
+ * that fails, or if it can't then be taken apart again to be saved, so a project
+ * that gets past here can be opened and saved.
+ */
+function wholeDoc(
+  stored: StoryDoc,
+  payloads: Awaited<ReturnType<typeof loadPayloads>> | null,
+  version: number | undefined
+): StoryDoc {
+  const joined = payloads ? mergeImages(mergeProse(stored, payloads.prose), payloads.images) : stored;
+  const doc = typeof version === "number" && version < SCHEMA_VERSION ? normalizeDoc(joined) : joined;
+  splitDoc(doc);
+  return doc;
+}
+
+interface KeptText {
+  prose: [string, string][];
+  images: [string, string][];
+}
+
+/** A copy's manuscripts and pictures, or `null` if the copy is itself damaged. */
+function readKept(copy: string): KeptText | null {
+  try {
+    const { prose, images } = JSON.parse(copy) as KeptText;
+    const pairs = (list: unknown) =>
+      Array.isArray(list) && list.every((p) => Array.isArray(p) && p.length === 2 && p.every((v) => typeof v === "string"));
+    return pairs(prose) && pairs(images) ? { prose, images } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A project's manuscripts and pictures as kept beside its damaged record. `undefined` if it has none. */
+function textCopy(
+  id: string,
+  payloads: { prose: Map<string, string>; images: Map<string, string> },
+  /** A crash's text to keep as well as what is stored. */
+  crash: PadEntry[] = []
+): string | undefined {
+  const of = (m: Map<string, string>) => [...m].filter(([k]) => projectOf(k) === id).sort(([a], [b]) => (a < b ? -1 : 1));
+  const beside = crash
+    .filter((e) => !e.key.startsWith("m:") && projectOf(e.key) === id)
+    .map((e): [string, string] => [e.key, e.value]);
+  const kept: KeptText = { prose: [...of(payloads.prose), ...beside], images: of(payloads.images) };
+  return kept.prose.length || kept.images.length ? JSON.stringify(kept) : undefined;
+}
+
+/** Whether every manuscript and picture in a copy is also what is loaded now. */
+function holdsAll(now: { prose: Map<string, string>; images: Map<string, string> }, copy: string | undefined): boolean {
+  if (copy === undefined) return true;
+  const kept = readKept(copy);
+  // Damaged itself, so nobody can say what it holds.
+  if (!kept) return false;
+  return kept.prose.every(([k, v]) => now.prose.get(k) === v) && kept.images.every(([k, v]) => now.images.get(k) === v);
+}
+
+/**
+ * Delete a copy, if the project now stored and open is the same one with all its
+ * writing and pictures. False: something differs, or changed meanwhile, so it stays.
+ */
+async function dropCopy(key: string, id: string, stored: string | undefined, records: Map<string, string>, loaded: StoryDoc): Promise<boolean> {
+  const raw = records.get(key);
+  const text = records.get(textKeyOf(key));
+  if (stored === undefined || (raw && raw !== stored) || !holdsAll(splitDoc(loaded), text)) return false;
+  const writes: CheckedWrite[] = [{ store: STORE_PROJECTS, key: id, was: stored, next: stored }];
+  if (raw !== undefined) writes.push({ store: STORE_PROJECTS, key, was: raw, next: undefined });
+  if (text !== undefined) {
+    writes.push({ store: STORE_PROJECTS, key: textKeyOf(key), was: text, next: undefined });
+    const kept = readKept(text)!;
+    // Text from a crash is in its pad until the first save.
+    const still = (store: string, now: Map<string, string>, pairs: [string, string][]) => {
+      for (const [k, v] of pairs) if (now.get(k) === v) writes.push({ store, key: k, was: v, next: v });
+    };
+    still(STORE_PROSE, lastProse, kept.prose);
+    still(STORE_IMAGES, lastImages, kept.images);
+  }
+  return writeIfUnmoved(writes).catch(() => false);
+}
 
 /** The old single-blob layout — this is the load as it was before the split. */
 async function loadBlobLayout(raw: string): Promise<LoadResult> {
@@ -1611,7 +2066,22 @@ async function loadBlobLayout(raw: string): Promise<LoadResult> {
   // pre-rename spelling and means the same thing for the prose it described.
   const external = parsed?.payloadsExternal === true || parsed?.proseExternal === true;
 
-  if (!parsed?.state?.doc) return { value: parsed ?? null };
+  if (!parsed?.state?.doc && !Object.keys(parsed?.state?.projectStash ?? {}).length) return { value: parsed ?? null };
+
+  // This layout has nowhere to keep one project apart from the rest: the next
+  // save would write the blob without it. So one that fails stops the load, with
+  // everything left as it is.
+  const whole = (payloads: Awaited<ReturnType<typeof loadPayloads>> | null): LoadResult => {
+    const { state, version } = parsed;
+    try {
+      const stash: Record<string, StoryDoc> = {};
+      for (const [id, d] of Object.entries(state.projectStash ?? {})) stash[id] = wholeDoc(d, payloads, version);
+      const doc = wholeDoc(state.doc, payloads, version);
+      return { value: { ...parsed, state: { ...state, doc, ...(state.projectStash ? { projectStash: stash } : {}) } } };
+    } catch {
+      return { failure: { code: "unreadable", savedAs: setAside(raw) } };
+    }
+  };
 
   if (!payloadsEnabled) {
     if (external) {
@@ -1622,7 +2092,7 @@ async function loadBlobLayout(raw: string): Promise<LoadResult> {
         },
       };
     }
-    return { value: parsed }; // everything is inline here; nothing is missing
+    return whole(null); // everything is inline here; nothing is missing
   }
 
   let payloads: Awaited<ReturnType<typeof loadPayloads>>;
@@ -1635,26 +2105,14 @@ async function loadBlobLayout(raw: string): Promise<LoadResult> {
         failure: { code: "prose-unreachable", detail: e instanceof Error ? e.message : String(e) },
       };
     }
-    return { value: parsed };
+    return whole(null);
   }
 
   // Documents written before either split still carry their prose and their
   // pictures inline; both survive here untouched and move to IndexedDB on the
   // next save. That is the whole migration.
-  const state = parsed.state;
-  const rejoin = (d: StoryDoc): StoryDoc => mergeImages(mergeProse(d, payloads.prose), payloads.images);
-  const stash: Record<string, StoryDoc> = {};
-  for (const [id, d] of Object.entries(state.projectStash ?? {})) stash[id] = rejoin(d);
-  return {
-    value: {
-      ...parsed,
-      state: {
-        ...state,
-        doc: rejoin(state.doc),
-        ...(state.projectStash ? { projectStash: stash } : {}),
-      },
-    },
-  };
+  payloads.commit();
+  return whole(payloads);
 }
 
 /**
@@ -1694,7 +2152,10 @@ async function migrateToSplit(value: Stored, raw: string): Promise<boolean> {
       [STORE_PROSE]: { puts: prose },
       [STORE_IMAGES]: { puts: images },
     });
-    for (const [id, json] of records) lastProjectJson.set(id, json);
+    for (const [id, json] of records) {
+      lastProjectJson.set(id, json);
+      readWhole.add(id);
+    }
     for (const [k, v] of prose) lastProse.set(k, v);
     for (const [k, v] of images) lastImages.set(k, v);
     clearPad(prose);
@@ -1757,7 +2218,9 @@ async function loadSplitLayout(shellRaw: string | null): Promise<LoadResult> {
   let records: Map<string, string>;
   let payloads: Awaited<ReturnType<typeof loadPayloads>>;
   try {
-    [records, payloads] = await Promise.all([activeAdapter.loadProjects(), loadPayloads()]);
+    records = await activeAdapter.loadProjects();
+    const missing = new Set((shell?.projectIds ?? []).filter((id) => !records.has(id)));
+    payloads = await loadPayloads((id) => missing.has(id));
   } catch (e) {
     payloadsEnabled = false;
     return {
@@ -1787,79 +2250,150 @@ async function loadSplitLayout(shellRaw: string | null): Promise<LoadResult> {
 
   const pad = readMapPad();
   const owners = padOwners();
-  const rejoin = (d: StoryDoc): StoryDoc => mergeImages(mergeProse(d, payloads.prose), payloads.images);
-  const next: Quarantined[] = [...(shell.quarantined ?? [])];
-  const setAsideIds = new Set(next.map((q) => q.id));
+  const listedIds = shell.projectIds;
+  let next: Quarantined[] = (shell.quarantined ?? []).filter((q) => !isSpent(q, records, listedIds));
+  // An older build saves the list without these, and a crash can come before it is saved at all.
+  const onList = new Set(next.map(entryKey));
+  next.push(...copiesIn(records).filter((q) => !onList.has(entryKey(q))));
   const docs = new Map<string, StoryDoc>();
   const now = new Date().toISOString();
 
+  damaged = new Map();
+  for (const q of next) {
+    const raw = records.get(q.id);
+    if (raw !== undefined && (q.key === q.id || records.get(q.key ?? "") === raw)) damaged.set(q.id, raw);
+  }
+
   for (const id of shell.projectIds) {
-    if (setAsideIds.has(id) || docs.has(id)) continue;
+    if (docs.has(id)) continue;
+    const listed = next.filter((q) => q.id === id);
     const stored = records.get(id);
     // The pad is newer than the record when both exist: it is what was in
     // flight when the tab went away.
     // Unless another tab saved over what that was written on: then keep both.
     // An entry another tab's write moved aside counts too; the pad's own is newest.
     let flight: PadEntry | undefined;
+    const taken: PadEntry[] = [];
     const inFlight: PadEntry[] = spilled().filter((e) => e.key === `m:${id}`);
     if (typeof pad[id] === "string") inFlight.push({ key: `m:${id}`, value: pad[id], owner: owners[`m:${id}`] });
     for (const entry of inFlight) {
       let verdict = judgePad(entry, stored);
       if (verdict === "both" && onlyCounts(entry.value, stored)) verdict = "drop";
+      // Its record is gone, so this is all there is of the project's map.
+      if (verdict === "both" && stored === undefined) verdict = "apply";
       if (verdict === "apply") {
         const earlier = flight;
         if (earlier) {
-          takenIn = takenIn.filter((t) => t !== earlier);
+          taken.splice(0);
           if (displaced(earlier, entry)) keptAside.push(earlier);
         }
         flight = entry;
-        recovered = true;
-        if (entry.value === pad[id]) claimPads([{ entry, saved: stored }]);
-        else takenIn.push(entry);
+        taken.push(entry);
       } else if (verdict === "both") keptAside.push(entry);
       else if (entry.value !== pad[id]) dropSpilled([entry]);
     }
     const candidates = [flight?.value, stored].filter((v): v is string => typeof v === "string");
     let loaded: StoryDoc | null = null;
+    let from: string | undefined;
     for (const raw of candidates) {
       try {
         const d = JSON.parse(raw) as StoryDoc;
         if (d && typeof d === "object" && typeof d.id === "string") {
-          loaded = d;
+          const whole = wholeDoc(d, payloads, shell.version);
+          // The very record set aside before: the list's version no longer says
+          // which schema it is in, so it has to convert as well.
+          const again = stored === undefined || listed.some((q) => q.key === id || (q.key !== null && records.get(q.key) === raw));
+          loaded = again ? wholeDoc(d, payloads, 0) : whole;
+          from = raw;
           break;
         }
       } catch {
-        // try the other copy
+        // Unreadable, too damaged to use, or from a newer app: try the other copy.
       }
     }
     if (loaded) {
+      for (const entry of taken) {
+        recovered = true;
+        if (entry.value === pad[id]) claimPads([{ entry, saved: stored }]);
+        else takenIn.push(entry);
+      }
       if (stored !== undefined) lastProjectJson.set(id, stored);
       // A pad entry identical to its record is one whose write landed but whose
       // clear did not: nothing is in flight, so it can go.
       if (stored !== undefined && pad[id] === stored) clearMapPad(new Map([[id, stored]]));
-      docs.set(id, rejoin(loaded));
+      docs.set(id, loaded);
+      damaged.delete(id);
+      if (stored === undefined) unagree(id);
+      if (listed.length && from !== stored && !isWhole(stored)) uncopied.add(id);
+      else if (stored !== undefined) readWhole.add(id);
+      // Set aside before, and now it opens. Off the list if it is the same project
+      // with the same writing; a backup opened in its place leaves the copy listed.
+      const over: Quarantined[] = [];
+      for (const q of listed)
+        if (q.key === null || q.key === id || (await dropCopy(q.key, id, from === stored ? stored : undefined, records, loaded)))
+          over.push(q);
+      over.forEach((q) => settledEntries.add(entryKey(q)));
+      next = next.filter((q) => !over.includes(q));
       continue;
     }
-    if (candidates.length === 0) {
-      next.push({ id, reason: "missing", key: null, since: now });
+    const raw = candidates[candidates.length - 1] as string | undefined;
+    const text = textCopy(id, payloads, stored === undefined ? payloads.both : []);
+    if (raw === undefined && text === undefined) {
+      if (!listed.length) next.push({ id, reason: "missing", key: null, since: now });
       continue;
     }
-    // Unreadable. Copy it aside so its id is free to be written again; if even
-    // that fails, leave it where it is and never write to that id.
-    const key = `__unreadable:${id}:${Date.now()}`;
-    let kept: string | null = stored !== undefined ? id : null;
+    // Unreadable, or its record is gone and its manuscripts are not. Copy it aside
+    // so its id is free to be written again; if even that fails, its id stays
+    // reserved and nothing is ever written there.
+    if (stored !== undefined) {
+      damaged.set(id, stored);
+      // What a backup opened in its place is written over.
+      lastProjectJson.set(id, stored);
+    }
+    const holds = (key: string, exactly: boolean) => {
+      const had = records.get(textKeyOf(key));
+      return (records.get(key) || undefined) === raw && (had === text || (!exactly && raw !== undefined && had === undefined));
+    };
+    // One copied before manuscripts were copied too gets them under its own key.
+    const copies = listed.filter((q) => q.key && q.key !== id);
+    const same = copies.find((q) => holds(q.key!, true));
+    const already = same ?? copies.find((q) => holds(q.key!, false));
+    let at = Date.now();
+    while (records.has(`${COPY_PREFIX}${id}:${at}`)) at++;
+    const key = already?.key ?? `${COPY_PREFIX}${id}:${at}`;
+    let kept: string | null = stored !== undefined || text !== undefined ? id : null;
     try {
-      await writeProjects(new Map([[key, candidates[candidates.length - 1]]]), []);
+      if (!same) {
+        const puts = new Map([[key, raw ?? NO_RECORD]]);
+        if (text !== undefined) puts.set(textKeyOf(key), text);
+        await writeProjects(puts, []);
+      }
       kept = key;
     } catch {
       // `kept` stays as above
     }
-    next.push({ id, reason: "unreadable", key: kept, since: now });
+    // Replaces this record's own entry, or one that could not be copied until now.
+    const old = listed.filter((q) => q === already || q.key === id || q.key === null);
+    old.filter((q) => entryKey(q) !== (kept ?? `missing:${id}`)).forEach((q) => settledEntries.add(entryKey(q)));
+    next = next.filter((q) => !old.includes(q));
+    next.push({ id, reason: raw === undefined ? "missing" : "unreadable", key: kept, since: old[0]?.since ?? now });
   }
+  // "Couldn't be found", of one there is a copy of.
+  const copied = new Set(next.filter((q) => q.key).map((q) => q.id));
+  next = next.filter((q) => q.key || !copied.has(q.id));
+  unloaded = new Set(shell.projectIds.filter((id) => !docs.has(id)));
+  payloads.commit((id) => !unloaded.has(id));
+  // An older build's entries don't say what they were written over, and would be
+  // laid over whatever is there when the project loads, a backup's text included.
+  signPads((key) => {
+    const id = padProject(key);
+    if (!unloaded.has(id)) return null;
+    return { over: key.startsWith("m:") ? records.get(id) : lastProse.get(key) };
+  }, [...Object.keys(readPad()), ...Object.keys(pad).map((id) => `m:${id}`)]);
   setQuarantined(next);
 
   if (docs.size === 0) {
-    if (next.length) return { failure: { code: "projects-unreadable", count: next.length } };
+    if (next.length) return { failure: { code: "projects-unreadable", count: new Set(next.map((q) => q.id)).size } };
     return { value: null }; // a shell listing nothing: nothing is lost by starting fresh
   }
 
@@ -1913,10 +2447,23 @@ export const zustandStorage: PersistStorage<PersistedShape> = {
       return null;
     };
     const ready = <T,>(value: T): T => {
+      // Whatever changed while this was loading (the board reporting its size, say)
+      // left a snapshot of the defaults waiting to be saved. Saved now, at a tab
+      // being hidden, it would read as every stored project deleted.
+      if (value !== null) {
+        pending = null;
+        splitCache = null;
+        if (saveStatus.reason === "locked") setSaveStatus({ state: "idle", savedAt: 0 });
+      }
       writesArmed = true;
       setLoadState({ kind: "ready" });
       return value;
     };
+    // Nothing below is meant to throw. If something does, say so: a load that
+    // never answers is a screen that never goes away.
+    const threw = (e: unknown): LoadResult => ({
+      failure: { code: "projects-unreachable", detail: e instanceof Error ? e.message : String(e) },
+    });
     const settled = (r: LoadResult) => ("failure" in r ? fail(r.failure) : ready(r.value));
 
     // Settled once, up front, so every path below — including the failures,
@@ -1936,7 +2483,7 @@ export const zustandStorage: PersistStorage<PersistedShape> = {
 
     if (shellRaw || raw === BLOB_TOMBSTONE) {
       layout = "split";
-      const result = await loadSplitLayout(shellRaw);
+      const result = await loadSplitLayout(shellRaw).catch(threw);
       // No IndexedDB: if the reader chooses to start over from the recovery
       // screen, that goes to the old blob key, which the shell outranks on every
       // later load — the library behind it is never written over.
@@ -1952,7 +2499,7 @@ export const zustandStorage: PersistStorage<PersistedShape> = {
 
     layout = "blob";
     lastBlob = raw;
-    const result = await loadBlobLayout(raw);
+    const result = await loadBlobLayout(raw).catch(threw);
     if ("failure" in result) return fail(result.failure);
     if (result.value?.state?.doc && payloadsEnabled && (await migrateToSplit(result.value, raw))) {
       layout = "split";
@@ -1974,10 +2521,13 @@ export const zustandStorage: PersistStorage<PersistedShape> = {
       return;
     }
     if (saveStatus.state !== "saving") setSaveStatus({ ...saveStatus, state: "saving" });
+    const now = Date.now();
+    payloadDue ??= now + PAYLOAD_MAX_WAIT_MS;
     if (payloadTimer != null) clearTimeout(payloadTimer);
-    payloadTimer = setTimeout(flushPayloads, PAYLOAD_DEBOUNCE_MS);
+    payloadTimer = setTimeout(flushPayloads, Math.max(0, Math.min(PAYLOAD_DEBOUNCE_MS, payloadDue - now)));
+    saveDue ??= now + SAVE_MAX_WAIT_MS;
     if (saveTimer != null) clearTimeout(saveTimer);
-    saveTimer = setTimeout(flushMap, SAVE_DEBOUNCE_MS);
+    saveTimer = setTimeout(flushMap, Math.max(0, Math.min(SAVE_DEBOUNCE_MS, saveDue - now)));
   },
 
   removeItem: (name: string) => {
@@ -2168,8 +2718,7 @@ function migrateRefsToAssets(doc: StoryDoc): StoryDoc {
       .filter((r): r is PinnedRef => r !== null);
 
   // Defensive walks: this runs inside the one-time v4→v5 migration, where a
-  // throw is caught by the persist `migrate` hook and replaces the ENTIRE store
-  // (active doc + every stash) with the sample. A single malformed version entry
+  // throw sets the whole project aside (`wholeDoc`). A single malformed version entry
   // — `draftData` is passed through un-normalized, so hand-edited/foreign blobs
   // can carry `null` or a non-array `chapters` — must degrade to that one entry
   // being emptied, never sink the whole doc. Well-formed docs are unaffected.

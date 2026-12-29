@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useStore } from "@/store/useStore";
 import { Scrim, stop, CloseButton } from "@/components/ui/Overlay";
 import {
@@ -6,6 +6,7 @@ import {
   downloadQuarantined,
   getQuarantined,
   onQuarantined,
+  readQuarantinedFile,
   readProjectFile,
   type Quarantined,
 } from "@/store/persistence";
@@ -481,56 +482,105 @@ function SetAside({
   askConfirm: ReturnType<typeof useStore.getState>["askConfirm"];
 }) {
   const [note, setNote] = useState<string | null>(null);
+  const openId = useStore((s) => s.doc.id);
+  const stash = useStore((s) => s.projectStash);
+  // One listed with nothing kept may have had something turn up since: text
+  // another tab was still holding when this one loaded.
+  const [turnedUp, setTurnedUp] = useState<ReadonlySet<string>>(new Set());
+  const look = async (q: Quarantined) => {
+    const found = q.key !== null || (await readQuarantinedFile(q)) !== undefined;
+    if (q.key === null)
+      setTurnedUp((was) =>
+        was.has(q.id) === found ? was : new Set(found ? [...was, q.id] : [...was].filter((id) => id !== q.id))
+      );
+    return found;
+  };
+  useEffect(() => {
+    entries.forEach((q) => void look(q).catch(() => {}));
+  }, [entries]);
+
+  const askRemove = (q: Quarantined, kept: boolean, opens: boolean) =>
+    askConfirm({
+      ...(!kept
+        ? {
+            message: "Remove this unreadable project?",
+            detail: "There is nothing left to recover. This only clears the notice.",
+          }
+        : opens
+          ? {
+              message: "Remove the unreadable copy?",
+              detail: "Download its data first if you might want it. The project that opens now stays.",
+            }
+          : q.reason === "missing"
+            ? {
+                message: "Remove this project from the list?",
+                detail: "Download its writing first. After this, Estoria won't offer it again.",
+              }
+            : {
+                message: "Remove this unreadable project?",
+                detail:
+                  "Download its data first if you might want it. Its manuscripts and pictures will be permanently removed from this browser too.",
+              }),
+      danger: true,
+      onConfirm: () => void discardQuarantined(q).catch(() => setNote("couldn't remove it, try again")),
+    });
+
   return (
     <>
       <div className="mt-[14px] flex items-baseline gap-[10px]">
         <span className="text-[10.5px] font-semibold uppercase tracking-wide text-faint">
           Couldn't be read
         </span>
-        <span className="text-[11.5px] text-faint">Left untouched. Your other projects are fine.</span>
+        <span className="text-[11.5px] text-faint">
+          Whatever was found is kept, and opening a backup won't replace it. Your other projects are fine.
+        </span>
       </div>
-      {entries.map((q) => (
-        <div key={q.id} className="flex items-center gap-[10px] rounded-[13px] border border-rule p-[12px_14px]">
-          <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-medium text-ink">
-              {q.reason === "missing"
-                ? "A project listed here couldn't be found"
-                : "A project saved here wouldn't load"}
+      {entries.map((q) => {
+        const opens = q.id === openId || q.id in stash;
+        const kept = q.key !== null || turnedUp.has(q.id);
+        return (
+          <div key={q.key ?? q.id} className="flex items-center gap-[10px] rounded-[13px] border border-rule p-[12px_14px]">
+            <div className="min-w-0 flex-1">
+              <div className="text-[13px] font-medium text-ink">
+                {!kept
+                  ? "A project listed here couldn't be found"
+                  : opens
+                    ? "An unreadable copy of a project that now opens"
+                    : q.reason === "missing"
+                      ? "A project's story map is missing, but its writing or pictures are here to download"
+                      : "A project saved here wouldn't load"}
+              </div>
+              <div className="mt-[2px] font-mono text-[11px] font-medium text-soft">
+                Since {shortDate(q.since) || "this session"}
+                {note && ` · ${note}`}
+              </div>
             </div>
-            <div className="mt-[2px] font-mono text-[11px] font-medium text-soft">
-              Since {shortDate(q.since) || "this session"}
-              {note && ` · ${note}`}
-            </div>
-          </div>
-          {q.key && (
+            {kept && (
+              <button
+                onClick={() =>
+                  void downloadQuarantined(q).then((ok) => !ok && setNote("its data is no longer there"))
+                }
+                className="rounded-lg border border-rule bg-card px-[12px] py-[7px] text-[12px] font-medium text-ink hover:border-faint"
+                title="Download everything kept from this project, with its manuscripts and pictures"
+              >
+                Download data
+              </button>
+            )}
             <button
               onClick={() =>
-                void downloadQuarantined(q).then((ok) => !ok && setNote("its data is no longer there"))
+                void look(q).then(
+                  (found) => askRemove(q, found, opens),
+                  () => setNote("couldn't remove it, try again")
+                )
               }
-              className="rounded-lg border border-rule bg-card px-[12px] py-[7px] text-[12px] font-medium text-ink hover:border-faint"
-              title="Download its raw data, so the writing can be recovered by hand"
+              className="h-[30px] w-[30px] rounded-lg border border-rule text-[13px] text-faint hover:border-faint hover:text-but"
+              title="Remove"
             >
-              Download data
+              ✕
             </button>
-          )}
-          <button
-            onClick={() =>
-              askConfirm({
-                message: "Remove this unreadable project?",
-                detail: q.key
-                  ? "Download its data first if you might want it. It will be permanently removed from this browser."
-                  : "There is nothing left to recover. This only clears the notice.",
-                danger: true,
-                onConfirm: () => void discardQuarantined(q).catch(() => setNote("couldn't remove it, try again")),
-              })
-            }
-            className="h-[30px] w-[30px] rounded-lg border border-rule text-[13px] text-faint hover:border-faint hover:text-but"
-            title="Remove"
-          >
-            ✕
-          </button>
-        </div>
-      ))}
+          </div>
+        );
+      })}
     </>
   );
 }
