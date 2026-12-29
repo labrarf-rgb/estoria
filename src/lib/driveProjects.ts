@@ -2,8 +2,9 @@ import type { DriveFile } from "@/lib/drive";
 import type { DriveFolder } from "@/lib/driveFolder";
 import { markBackedUp, startDriveConnect } from "@/lib/driveSession";
 import { activeTarget, chosenTarget, driveAvailableHere } from "@/lib/syncTarget";
-import { bareFingerprint, canonicalFileName, fingerprint, projectFileText, pushCanonicalIfSafe, record } from "@/lib/sync";
-import { normalizeDoc } from "@/store/persistence";
+import { bareFingerprint, canonicalFileName, fingerprint, locked, projectFileText, pushCanonicalIfSafe, record } from "@/lib/sync";
+import { lastEdit, markSent } from "@/lib/unsent";
+import { normalizeDoc, settle } from "@/store/persistence";
 import { useStore } from "@/store/useStore";
 import type { StoryDoc } from "@/types";
 
@@ -11,7 +12,7 @@ import type { StoryDoc } from "@/types";
  * Projects and Google Drive, from the Projects window
  * (docs/PLAN-drive-sync.md): opening a project that's only in Drive (H8, also
  * how a new iPad, or one Safari wiped, gets its work back), and backing up
- * every project at once (H11), since the mirror only covers the open one.
+ * every project at once (H11), including ones not linked to a file yet.
  */
 
 /**
@@ -49,23 +50,32 @@ export function allProjectDocs(): StoryDoc[] {
 }
 
 /** A project as this browser holds it now: a queued push reads it when it runs. */
-function latest(id: string): StoryDoc | null {
+export function latest(id: string): StoryDoc | null {
   const st = useStore.getState();
   return st.doc.id === id ? st.doc : (st.projectStash[id] ?? null);
 }
 
 /**
- * Make a project's Drive file, then make sure it holds the newest copy. What
- * was written is recorded as agreed straight away (linking forgot the old
- * baseline), so anything typed during the create goes up as a fast-forward.
+ * Make a project's Drive file if it has none and its name is free. True once it
+ * is linked; push it next, for anything typed meanwhile. The checks and the
+ * create share one turn on Sync's lock, or two tabs would each find the name
+ * free and make a file. What was written is recorded as agreed straight away
+ * (linking forgot the old baseline), so that push is a fast-forward.
  */
-async function createAndPush(folder: DriveFolder, doc: StoryDoc, name: string) {
-  const text = projectFileText(doc);
-  const hash = await fingerprint(doc);
-  const bare = await bareFingerprint(doc);
-  await folder.createLive(doc.id, name, text);
-  await record("drive", doc.id, hash, bare);
-  return pushCanonicalIfSafe(() => latest(doc.id) ?? doc);
+function createIfFree(folder: DriveFolder, from: StoryDoc, ok: (doc: StoryDoc) => boolean = () => true): Promise<boolean> {
+  return locked(async () => {
+    if (folder.isLinked(from.id)) return true;
+    await settle();
+    const doc = latest(from.id) ?? from;
+    const name = canonicalFileName(doc);
+    if (!ok(doc) || (await folder.candidates(name)).length) return false;
+    const text = projectFileText(doc);
+    const hash = await fingerprint(doc);
+    const bare = await bareFingerprint(doc);
+    await folder.createLive(doc.id, name, text);
+    await record("drive", doc.id, hash, bare);
+    return true;
+  });
 }
 
 /**
@@ -82,23 +92,22 @@ export async function backUpAll(
   const results: Record<string, BackupResult> = {};
   for (const doc of allProjectDocs()) {
     onProgress(doc.id, "working");
+    const edit = lastEdit(doc.id);
     let result: BackupResult;
     try {
-      if (folder.isLinked(doc.id)) {
-        const r = await pushCanonicalIfSafe(() => latest(doc.id));
+      if (await createIfFree(folder, doc)) {
+        // A closed project with chapters missing here waits for a look, like one changed elsewhere.
+        const closed = () => useStore.getState().doc.id !== doc.id;
+        const r = await pushCanonicalIfSafe(() => latest(doc.id), undefined, closed);
         result = r === "created" || r === "updated" || r === "in-sync" ? "backed-up" : r === "behind" ? "needs-review" : "failed";
-      } else {
-        const name = canonicalFileName(doc);
-        if ((await folder.candidates(name)).length) result = "needs-review";
-        else {
-          const r = await createAndPush(folder, latest(doc.id) ?? doc, name);
-          result = r === "in-sync" || r === "updated" ? "backed-up" : "failed";
-        }
-      }
+      } else result = "needs-review";
     } catch {
       result = "failed";
     }
-    if (result === "backed-up") markBackedUp(doc.id);
+    if (result === "backed-up") {
+      markSent(doc.id, edit);
+      markBackedUp(doc.id);
+    }
     results[doc.id] = result;
     onProgress(doc.id, result);
   }
@@ -172,23 +181,16 @@ export function offerDriveBackup(): void {
 /**
  * Make the Drive file for a project the person asked to back up, as soon as
  * that needs no guessing: its name must be free in the folder (H2b), so a
- * second "Untitled Story" waits until it's renamed. True once it's on Drive.
+ * second "Untitled Story" waits until it's renamed. True once it has a file,
+ * made here or by another tab: push it next.
  */
 export async function createWantedDriveFile(folder: DriveFolder, doc: StoryDoc): Promise<boolean> {
-  if (!wantsDriveBackup(doc.id)) return false;
-  if (folder.isLinked(doc.id)) {
-    clearWant(doc.id);
-    return true;
-  }
   // Estoria can't see files it didn't make (drive.file), so "the name is free"
   // can miss an old "untitled-story" the phone or Drive app wrote, and the
   // folder would get a second one. Default titles clash most: wait for a name.
-  if (hasDefaultTitle(doc)) return false;
-  const name = canonicalFileName(doc);
-  if ((await folder.candidates(name)).length) return false;
-  const r = await createAndPush(folder, latest(doc.id) ?? doc, name);
-  clearWant(doc.id);
-  return r === "in-sync" || r === "updated";
+  const made = await createIfFree(folder, doc, (d) => wantsDriveBackup(d.id) && !hasDefaultTitle(d));
+  if (made) clearWant(doc.id);
+  return made;
 }
 
 /** "Untitled Story", "Untitled Poem", …: a title nobody chose yet. */

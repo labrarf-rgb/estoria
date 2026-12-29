@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { drive } from "@/lib/drive";
 import { consumeRedirectResult, driveAuth } from "@/lib/driveAuth";
 import { adoptPickedFolder, connectDriveFolder } from "@/lib/driveFolder";
+import { noteBackedUp } from "@/lib/unsent";
 import { flushNow } from "@/store/persistence";
 import { detectBrowser, isStandalone } from "@/lib/install";
 import {
@@ -230,25 +231,10 @@ export function driveSetUpHere(): boolean {
 
 // ---- "Backed up to Drive · 12 min ago" (H9) --------------------------------------
 
-const backedUpKey = (projectId: string) => `estoria:drive:backedUp:${projectId}`;
-
 /** Drive confirmed it holds this project's latest state (a write, or a match). */
 export function markBackedUp(projectId: string): void {
-  try {
-    localStorage.setItem(backedUpKey(projectId), String(Date.now()));
-  } catch {
-    // Display only.
-  }
+  noteBackedUp(projectId);
   update({});
-}
-
-export function backedUpAt(projectId: string): number | null {
-  try {
-    const v = Number(localStorage.getItem(backedUpKey(projectId)));
-    return Number.isFinite(v) && v > 0 ? v : null;
-  } catch {
-    return null;
-  }
 }
 
 /** "just now", "12 min ago", "3 h ago", or a date. */

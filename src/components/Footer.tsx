@@ -12,10 +12,8 @@ import { getSaveStatus, onSaveStatus, type SaveStatus } from "@/store/persistenc
 import { chooseBackupFolder, getBackupDirName, isBackupPickerSupported } from "@/lib/backup";
 import {
   checkRemoteChanged,
-  getLocalEditedAt,
   holdsAgreed,
   pushCanonicalIfSafe,
-  recordLocalEdit,
   type Resolution,
 } from "@/lib/sync";
 import { SyncConflictModal, type SyncConflict } from "@/components/modals/SyncConflictModal";
@@ -23,10 +21,10 @@ import { DriveLinkModal } from "@/components/modals/DriveLinkModal";
 import { SyncHistoryPopover } from "@/components/SyncHistoryPopover";
 import { driveAuth } from "@/lib/driveAuth";
 import { driveSyncFolder } from "@/lib/driveFolder";
-import { createWantedDriveFile, wantsDriveBackup } from "@/lib/driveProjects";
+import { isWaiting, startDriveOutbox, type PushResult } from "@/lib/driveOutbox";
+import { driveLine, WAITING_MS, type Mirror } from "@/lib/driveLine";
+import { backedUpAt, waitingSince } from "@/lib/unsent";
 import {
-  ago,
-  backedUpAt,
   clearDriveNotice,
   confirmAccountSwitch,
   markBackedUp,
@@ -50,14 +48,6 @@ const FOLDER_TIP =
 
 /** How long after an auto-save settles before mirroring it to the folder file. */
 const AUTO_PUSH_DEBOUNCE_MS = 2500;
-/**
- * Drive: at most one mirror write per 30 s while typing (a big project is
- * several MB, often over cellular), plus one straight away when the tab is
- * hidden (docs/PLAN-drive-sync.md, H13).
- */
-const DRIVE_PUSH_EVERY_MS = 30_000;
-/** Warn when edits haven't reached Drive for this long (H9). */
-const DRIVE_STALE_MS = 30 * 60 * 1000;
 /** How long the hint and the Pace readout each hold the footer's corner. */
 const HINT_TURN_MS = 8000;
 
@@ -168,15 +158,6 @@ export function Footer() {
   // changes, so a failed write (e.g. storage quota full) is actually visible.
   const [status, setStatus] = useState<SaveStatus>(getSaveStatus());
   useEffect(() => onSaveStatus(setStatus), []);
-  // Remember when this project was last edited on this device — shown in the
-  // conflict dialog's "which side is newer" comparison (display only).
-  useEffect(
-    () =>
-      onSaveStatus((s) => {
-        if (s.state === "saved") recordLocalEdit(useStore.getState().doc.id);
-      }),
-    []
-  );
 
   // Cross-app Sync (docs/SPECS.md §8): reconcile with the canonical
   // <slug>.estoria.json in the user's Estoria folder, shared with the Android
@@ -216,9 +197,8 @@ export function Footer() {
     (SyncConflict & { remote: StoryDoc; local: StoryDoc; rev?: string }) | null
   >(null);
   /** Relation of the folder file to local state, shown on the autosave line. */
-  const [mirror, setMirror] = useState<
-    "unknown" | "current" | "behind" | "unlinked" | "missing" | "account-changed"
-  >("unknown");
+  const [mirror, setMirror] = useState<Mirror>("unknown");
+  const outbox = useRef<ReturnType<typeof startDriveOutbox> | null>(null);
   // A different project (or target) says nothing about the last one's file.
   useEffect(() => setMirror("unknown"), [docId, driveMode]);
 
@@ -276,6 +256,8 @@ export function Footer() {
     setSyncState("done");
     if (doneTimer.current) clearTimeout(doneTimer.current);
     doneTimer.current = setTimeout(() => setSyncState("idle"), 2600);
+    // Confirm it against what is here now, typed during the Sync or not.
+    outbox.current?.kick();
   };
 
   /** A Sync that ended without loading anything, said plainly. */
@@ -471,21 +453,35 @@ export function Footer() {
     }
   };
 
+  const showResult = (r: PushResult) =>
+    setMirror(r === "created" || r === "updated" || r === "in-sync" ? "current" : r === "unavailable" ? "waiting" : r);
+
   // Auto-save mirror: once local auto-save settles, push the state into the
   // canonical file too — fast-forward only, so it can never clobber changes
   // made on another device (those flip the status to "behind" instead).
+  // On Drive that covers every project with unsent edits (lib/driveOutbox.ts).
   useEffect(() => {
-    // Read only never writes: no listener, no timer, no push on hide.
-    if ((!pickerSupported && !driveMode) || readOnly) return;
+    if (!driveMode || readOnly) return;
+    const box = startDriveOutbox({
+      onResult: (id, r) => {
+        if (id === useStore.getState().doc.id) showResult(r);
+      },
+      fold: syncPort.foldRecords,
+    });
+    outbox.current = box;
+    return () => {
+      outbox.current = null;
+      box.stop();
+    };
+  }, [driveMode, readOnly]);
+  useEffect(() => {
+    // Read only never writes: no listener, no timer.
+    if (!pickerSupported || driveMode || readOnly) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    let pending = false;
-    let lastPush = 0;
     const push = () => {
       if (stopped || isReadOnly()) return;
       timer = null;
-      pending = false;
-      lastPush = Date.now();
       const doc = useStore.getState().doc;
       // Records the file gained elsewhere, taken in while this project is still the open one.
       const fold = (from: Pick<StoryDoc, "pace" | "proofread">) => {
@@ -497,41 +493,18 @@ export function Footer() {
         const now = useStore.getState().doc;
         return now.id === doc.id ? now : null;
       };
-      void pushCanonicalIfSafe(open, fold).then(async (r) => {
-        if (stopped) return;
-        // A new project the person asked to back up: make its file now, if its name is free.
-        if (r === "unlinked" && wantsDriveBackup(doc.id)) {
-          const folder = driveSyncFolder();
-          if (folder && (await createWantedDriveFile(folder, doc).catch(() => false))) r = "created";
-          if (stopped) return;
-        }
-        if (driveMode && (r === "created" || r === "updated" || r === "in-sync")) markBackedUp(doc.id);
-        if (r === "unavailable") return; // offline, signed out or paused: shown from their own state
-        setMirror(r === "created" || r === "updated" || r === "in-sync" ? "current" : r);
+      void pushCanonicalIfSafe(open, fold).then((r) => {
+        if (!stopped && r !== "unavailable") showResult(r);
       });
     };
     const off = onSaveStatus((s) => {
       if (s.state !== "saved") return;
-      pending = true;
       if (timer) clearTimeout(timer);
-      const wait = driveMode
-        ? Math.max(AUTO_PUSH_DEBOUNCE_MS, DRIVE_PUSH_EVERY_MS - (Date.now() - lastPush))
-        : AUTO_PUSH_DEBOUNCE_MS;
-      timer = setTimeout(push, wait);
+      timer = setTimeout(push, AUTO_PUSH_DEBOUNCE_MS);
     });
-    // Drive: don't sit on edits when the tab goes away (best effort; a closing
-    // tab can't carry a multi-MB upload, H13).
-    const onHide = () => {
-      if (driveMode && pending && !isReadOnly() && document.visibilityState === "hidden") {
-        if (timer) clearTimeout(timer);
-        push();
-      }
-    };
-    document.addEventListener("visibilitychange", onHide);
     return () => {
       stopped = true;
       if (timer) clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onHide);
       off();
     };
   }, [pickerSupported, driveMode, readOnly]);
@@ -618,34 +591,39 @@ export function Footer() {
         ? " · synced to file"
         : " · file changed elsewhere, press Sync";
 
-  // Drive's line (H9): can I tell whether Drive has my latest work?
   const auth = driveAuth.status().state;
   const needsReconnect = driveMode && (auth === "reconnect" || auth === "not-connected");
-  const backed = driveMode ? backedUpAt(docId) : null;
-  const editedAt = getLocalEditedAt(docId) ?? 0;
-  const driveStale = !!backed && editedAt > backed && Date.now() - backed > DRIVE_STALE_MS;
-  const driveSuffix = !driveMode
-    ? ""
-    : needsReconnect
-      ? " · Google Drive needs reconnecting"
-      : currentDriveStatus() !== "on" && currentDriveStatus() !== "unknown"
-        ? " · Drive backup paused"
-        : mirror === "behind"
-          ? " · changed elsewhere, press Sync"
-          : mirror === "unlinked"
-            ? " · not backed up to Drive yet, press Sync"
-            : mirror === "missing"
-              ? " · can't see this project's Drive file"
-              : mirror === "account-changed"
-                ? " · backed up under another account, press Sync"
-                : auth === "offline"
-                  ? " · Drive offline, will retry"
-                  : driveStale
-                    ? ` · not backed up to Drive for ${ago(backed!).replace(" ago", "")}`
-                    : backed
-                      ? ` · backed up to Drive ${ago(backed)}`
-                      : "";
-  const driveWarn = driveMode && (needsReconnect || driveStale || mirror === "missing");
+  const drive = currentDriveStatus();
+  // Just opened, its file hasn't been looked at: what is wrong with it, if anything, comes first.
+  const openedAt = useMemo(() => Date.now(), [docId, driveMode]);
+  const edited = driveMode ? waitingSince(docId) : null;
+  const since = edited !== null && mirror === "unknown" ? Math.max(edited, openedAt) : edited;
+  const line = driveMode
+    ? driveLine({
+        auth,
+        paused: drive !== "on" && drive !== "unknown",
+        offline: navigator.onLine === false,
+        mirror,
+        waiting: isWaiting(docId),
+        since,
+        backedUp: backedUpAt(docId),
+        now: Date.now(),
+      })
+    : { text: "", warn: false };
+  const driveSuffix = line.text;
+  const driveWarn = line.warn;
+  // Look again when an edit has waited long enough to say so, and when another tab has sent it.
+  const [, lookAgain] = useState(0);
+  useEffect(() => {
+    if (since === null) return;
+    const look = () => lookAgain((n) => n + 1);
+    const timer = setTimeout(look, Math.max(0, since + WAITING_MS - Date.now()) + 50);
+    window.addEventListener("storage", look);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("storage", look);
+    };
+  }, [since]);
   const mirrorSuffix = readOnly ? " · refreshes when you return to this window" : driveMode ? driveSuffix : folderSuffix;
   // Past 80% of browser storage: say so before a save fails (review S7).
   const storageFull = storageWarning(storageUse);
@@ -789,7 +767,7 @@ export function Footer() {
           </button>
           {msg && (
             <span
-              className="min-w-0 max-w-[340px] truncate"
+              className="min-w-0 max-w-[420px] truncate"
               title={msg.text}
               style={msg.error ? { color: "var(--but)" } : undefined}
             >

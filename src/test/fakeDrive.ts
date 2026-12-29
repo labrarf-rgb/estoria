@@ -1,6 +1,6 @@
 import type { DriveApi, DriveFile } from "@/lib/drive";
 import { FOLDER_MIME } from "@/lib/drive";
-import { DriveOfflineError } from "@/lib/driveErrors";
+import { DriveOfflineError, DriveRequestError } from "@/lib/driveErrors";
 
 /**
  * An in-memory Google Drive with the behaviors DriveFolder's rules exist for:
@@ -11,6 +11,8 @@ import { DriveOfflineError } from "@/lib/driveErrors";
 interface StoredFile extends DriveFile {
   content: string;
   createdOrder: number;
+  /** Every content write, oldest first; the last is the live content. */
+  history: Array<{ id: string; content: string; modifiedTime: string; kept?: boolean }>;
 }
 
 export class FakeDrive {
@@ -25,19 +27,40 @@ export class FakeDrive {
   /** Runs inside `get`, before it answers: lets a test have "another device" write mid-sync. */
   beforeGet: ((id: string) => void) | null = null;
 
+  /**
+   * One entry per upload try. "lost": it never arrived. "landed": it did, and
+   * the reply was lost.
+   */
+  uploads: Array<"ok" | "lost" | "landed"> = [];
+  /** Another device saving after the last check and before our content lands. */
+  beforeLanding: ((id: string) => void) | null = null;
+  /** The same just after it lands, before the reply. */
+  afterLanding: ((id: string) => void) | null = null;
+  /** Drive can't be reached. */
+  down = false;
+  /** Listing versions fails: "offline" for now, or "refused" (403). */
+  failRevisions: "offline" | "refused" | null = null;
+  /** Handing over an older version is refused. */
+  refuseVersions = false;
+  newestFirst = false;
+  /** How long each call takes, in ms, by the API method's name. Half before it reaches Drive, half after. */
+  delay: ((call: string) => number) | null = null;
+
   private tick(): string {
     this.clock += 1000;
     return new Date(this.clock).toISOString();
   }
 
   private meta(f: StoredFile): DriveFile {
-    const { content: _c, createdOrder: _o, ...m } = f;
+    const { content: _c, createdOrder: _o, history: _h, ...m } = f;
     return { ...m };
   }
 
   /** Put a file in Drive the way another device or the Drive website would. */
   put(parent: string, name: string, content: string, mimeType = "application/json"): string {
     const id = `f${this.nextId++}`;
+    const rev = `r${this.nextRev++}`;
+    const modifiedTime = this.tick();
     this.files.set(id, {
       id,
       name,
@@ -45,9 +68,10 @@ export class FakeDrive {
       mimeType,
       trashed: false,
       content,
-      headRevisionId: `r${this.nextRev++}`,
-      modifiedTime: this.tick(),
+      headRevisionId: rev,
+      modifiedTime,
       createdOrder: this.nextId,
+      history: [{ id: rev, content, modifiedTime }],
     });
     return id;
   }
@@ -58,6 +82,11 @@ export class FakeDrive {
     f.content = content;
     f.headRevisionId = `r${this.nextRev++}`;
     f.modifiedTime = this.tick();
+    f.history.push({ id: f.headRevisionId, content, modifiedTime: f.modifiedTime });
+  }
+
+  private reach(): void {
+    if (this.down) throw new DriveOfflineError();
   }
 
   folder(name = "Estoria"): string {
@@ -75,9 +104,10 @@ export class FakeDrive {
   api(): DriveApi {
     const files = this.files;
     const self = this;
-    return {
+    const api: DriveApi = {
       async list({ parent, name, folders }) {
         self.calls.push(`list:${name ?? "*"}`);
+        self.reach();
         return self
           .live(parent)
           .filter((f) => (name === undefined || f.name === name) && (!folders || f.mimeType === FOLDER_MIME))
@@ -90,12 +120,14 @@ export class FakeDrive {
       },
       async get(id) {
         self.calls.push(`get:${id}`);
+        self.reach();
         self.beforeGet?.(id);
         const f = files.get(id);
         return f ? self.meta(f) : null;
       },
       async download(id) {
         self.calls.push(`download:${id}`);
+        self.reach();
         const f = files.get(id);
         if (!f) throw new Error(`no file ${id}`);
         return f.content;
@@ -107,6 +139,7 @@ export class FakeDrive {
       },
       async create(parent, name, text) {
         self.calls.push(`create:${name}`);
+        self.reach();
         const fail = self.failNextCreate;
         self.failNextCreate = null;
         if (fail === "lost") throw new DriveOfflineError();
@@ -114,10 +147,42 @@ export class FakeDrive {
         if (fail === "landed") throw new DriveOfflineError();
         return self.meta(files.get(id)!);
       },
-      async update(id, text) {
-        self.calls.push(`update:${id}`);
-        self.writeExternally(id, text);
-        return self.meta(files.get(id)!);
+      // Retries as `createDrive` does: up to five tries, `recheck` before each one after the first.
+      async update(id, text, recheck?: () => Promise<void>) {
+        for (let attempt = 0; attempt < 5; attempt++) {
+          if (attempt) await recheck?.();
+          self.calls.push(`update:${id}`);
+          self.reach();
+          const how = self.uploads.shift() ?? "ok";
+          if (how === "lost") continue;
+          self.beforeLanding?.(id);
+          self.writeExternally(id, text);
+          const reply = self.meta(files.get(id)!);
+          self.afterLanding?.(id);
+          if (how === "ok") return reply;
+        }
+        throw new DriveOfflineError();
+      },
+      async revisions(id) {
+        self.calls.push(`revisions:${id}`);
+        self.reach();
+        if (self.failRevisions === "offline") throw new DriveOfflineError();
+        if (self.failRevisions === "refused") throw new DriveRequestError(403, "forbidden");
+        const all = files.get(id)!.history.map(({ id: rev, modifiedTime }) => ({ id: rev, modifiedTime }));
+        return self.newestFirst ? all.reverse() : all;
+      },
+      async keepRevision(id, rev) {
+        self.calls.push(`keep:${id}:${rev}`);
+        self.reach();
+        if (self.refuseVersions) throw new DriveRequestError(403, "forbidden");
+        files.get(id)!.history.find((h) => h.id === rev)!.kept = true;
+      },
+      async downloadRevision(id, rev) {
+        self.calls.push(`version:${id}:${rev}`);
+        self.reach();
+        const v = files.get(id)!.history.find((h) => h.id === rev);
+        if (self.refuseVersions || !v?.kept) throw new DriveRequestError(v ? 403 : 404, "forbidden");
+        return v.content;
       },
       async rename(id, name) {
         self.calls.push(`rename:${id}:${name}`);
@@ -130,5 +195,17 @@ export class FakeDrive {
         files.get(id)!.trashed = true;
       },
     };
+    const slowed = Object.entries(api).map(([name, call]) => [
+      name,
+      async (...args: unknown[]) => {
+        const half = (self.delay?.(name) ?? 0) / 2;
+        const wait = () => half && new Promise((r) => setTimeout(r, half));
+        await wait();
+        const reply: unknown = await (call as (...a: unknown[]) => unknown)(...args);
+        await wait();
+        return reply;
+      },
+    ]);
+    return Object.fromEntries(slowed) as DriveApi;
   }
 }

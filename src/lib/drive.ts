@@ -13,6 +13,7 @@ import { assertWritable } from "@/lib/readOnly";
  * - A 401 refreshes the access token once and retries.
  * - H2(c): creating a file is never retried blindly (a retry could make a
  *   second copy); the caller lists by name after a failed create instead.
+ * - H4: a live file's upload looks at the file again before every retry (`Recheck`).
  * - H13: anything over 4 MB goes up as a resumable upload (the simple one stops at 5 MB).
  */
 
@@ -38,6 +39,18 @@ export interface DriveFile {
   parents?: string[];
 }
 
+/** One saved version of a file's content. */
+export interface DriveRevision {
+  id: string;
+  modifiedTime?: string;
+}
+
+/**
+ * Run before an upload is sent again: the last try may have landed with its
+ * reply lost, or another device may have saved meanwhile. Throws to stop the upload.
+ */
+export type Recheck = () => Promise<void>;
+
 export interface DriveDeps {
   fetch: typeof fetch;
   getToken: () => Promise<string>;
@@ -51,12 +64,17 @@ const quote = (s: string) => `'${s.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'
 const backoff = (attempt: number) => Math.min(1000 * 2 ** attempt, 5 * 60 * 1000);
 
 export function createDrive(deps: DriveDeps) {
-  async function request(url: string, init: RequestInit, opts: { retry?: boolean } = {}): Promise<Response> {
+  async function request(
+    url: string,
+    init: RequestInit,
+    opts: { retry?: boolean; recheck?: Recheck } = {}
+  ): Promise<Response> {
     const retry = opts.retry ?? true;
     // Last line of defense for a read-only window: nothing but a read leaves it.
     if ((init.method ?? "GET").toUpperCase() !== "GET") assertWritable();
     let refreshedToken = false;
-    for (let attempt = 0; ; attempt++) {
+    for (let attempt = 0, sent = false; ; attempt++, sent = true) {
+      if (sent) await opts.recheck?.();
       const token = await deps.getToken();
       let res: Response;
       try {
@@ -102,7 +120,7 @@ export function createDrive(deps: DriveDeps) {
     url: string,
     metadata: object,
     text: string,
-    opts: { retry?: boolean }
+    opts: { retry?: boolean; recheck?: Recheck }
   ): Promise<DriveFile> {
     const start = await request(
       url,
@@ -111,10 +129,11 @@ export function createDrive(deps: DriveDeps) {
         headers: { "content-type": "application/json; charset=UTF-8", "x-upload-content-type": JSON_MIME },
         body: JSON.stringify(metadata),
       },
-      opts
+      { retry: opts.retry }
     );
     const session = start.headers.get("location");
     if (!session) throw new DriveRequestError(start.status, "no upload session");
+    await opts.recheck?.(); // starting the session took a while
     return json<DriveFile>(
       await request(session, { method: "PUT", headers: { "content-type": JSON_MIME }, body: text }, opts)
     );
@@ -169,6 +188,40 @@ export function createDrive(deps: DriveDeps) {
       }
     },
 
+    /** Every version Drive lists for a file. The order isn't documented, so nothing relies on it. */
+    async revisions(id: string): Promise<DriveRevision[]> {
+      const out: DriveRevision[] = [];
+      let pageToken: string | undefined;
+      do {
+        const params = new URLSearchParams({
+          fields: "nextPageToken,revisions(id,modifiedTime)",
+          pageSize: "1000",
+        });
+        if (pageToken) params.set("pageToken", pageToken);
+        const page = await json<{ revisions?: DriveRevision[]; nextPageToken?: string }>(
+          await request(`${API}/files/${encodeURIComponent(id)}/revisions?${params}`, { method: "GET" })
+        );
+        out.push(...(page.revisions ?? []));
+        pageToken = page.nextPageToken;
+      } while (pageToken);
+      return out;
+    },
+
+    /** Mark an older version "keep forever": Drive only hands over one that is. */
+    async keepRevision(id: string, rev: string): Promise<void> {
+      await request(`${API}/files/${encodeURIComponent(id)}/revisions/${encodeURIComponent(rev)}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json; charset=UTF-8" },
+        body: JSON.stringify({ keepForever: true }),
+      });
+    },
+
+    /** An older version's content, once `keepRevision` has marked it. */
+    async downloadRevision(id: string, rev: string): Promise<string> {
+      const url = `${API}/files/${encodeURIComponent(id)}/revisions/${encodeURIComponent(rev)}?alt=media`;
+      return (await request(url, { method: "GET" })).text();
+    },
+
     async download(id: string): Promise<string> {
       return (await request(`${API}/files/${encodeURIComponent(id)}?alt=media`, { method: "GET" })).text();
     },
@@ -208,18 +261,18 @@ export function createDrive(deps: DriveDeps) {
       );
     },
 
-    /** Replace a file's content (a new revision, same file ID). Safe to retry. */
-    async update(id: string, text: string): Promise<DriveFile> {
+    /** Replace a file's content (a new revision, same file ID). `recheck` guards the retries of a live file. */
+    async update(id: string, text: string, recheck?: Recheck): Promise<DriveFile> {
       const path = `${UPLOAD}/files/${encodeURIComponent(id)}`;
       if (bytes(text) > RESUMABLE_OVER) {
-        return resumable("PATCH", `${path}?uploadType=resumable&fields=${FILE_FIELDS}`, {}, text, {});
+        return resumable("PATCH", `${path}?uploadType=resumable&fields=${FILE_FIELDS}`, {}, text, { recheck });
       }
       return json<DriveFile>(
-        await request(`${path}?uploadType=media&fields=${FILE_FIELDS}`, {
-          method: "PATCH",
-          headers: { "content-type": JSON_MIME },
-          body: text,
-        })
+        await request(
+          `${path}?uploadType=media&fields=${FILE_FIELDS}`,
+          { method: "PATCH", headers: { "content-type": JSON_MIME }, body: text },
+          { recheck }
+        )
       );
     },
 

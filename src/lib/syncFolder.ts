@@ -31,6 +31,12 @@ import { activeTarget } from "@/lib/syncTarget";
 export interface SyncFileRead {
   text: string;
   rev?: string;
+  /**
+   * Another device's save that ours landed on top of, read back from Drive's
+   * history. The file itself holds our copy, so agreeing on this one means
+   * writing it.
+   */
+  displaced?: true;
 }
 
 export interface SyncFileEntry {
@@ -51,6 +57,14 @@ export interface SyncFolder {
   /** The project's live file: null = doesn't exist (folder), "unlinked" = no file chosen yet (Drive). */
   readLive(projectId: string, name: string): Promise<SyncFileRead | null | "unlinked">;
   writeLive(projectId: string, name: string, text: string, opts?: { expectRev?: string }): Promise<void>;
+  /**
+   * Finish checking the last upload (Drive): did another device's save slip in
+   * under it? One that did is what `readLive` answers with next. Only while
+   * holding Sync's lock. Throws, to be tried again, when Drive can't say yet.
+   */
+  finishUpload?(projectId: string): Promise<void>;
+  /** Stop checking the last upload: the person has been told Drive refused. */
+  dropUploadCheck?(projectId: string): void;
   /**
    * The project now goes by another ID: the file's copy was kept, and it
    * carries a different project ID. Carry whatever ties the project to its

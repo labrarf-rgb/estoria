@@ -19,7 +19,10 @@ import { AUTHOR_FIELDS, AUTHOR_LABELS, authorOf } from "@/lib/author";
 import { fileStamp, parseCopyName, writeRotatingBackup } from "@/lib/backup";
 import { getLastBare, getLastSynced, setLastSynced, adoptLastSynced, ownsLastSynced } from "@/lib/syncBaseline";
 import { assertWritable, isReadOnly } from "@/lib/readOnly";
-import { DriveAccountChangedError } from "@/lib/driveErrors";
+import { DriveAccountChangedError, DriveRequestError } from "@/lib/driveErrors";
+import { sha256Hex } from "@/lib/sha256";
+import { mapChapters, proseKey } from "@/store/prose";
+import { getLocalEditedAt } from "@/lib/unsent";
 import {
   forgetSyncFolder,
   getSyncFolder,
@@ -65,19 +68,6 @@ function sortKeysDeep(v: unknown): unknown {
   return v;
 }
 
-async function sha256Hex(text: string): Promise<string> {
-  const data = new TextEncoder().encode(text);
-  if (globalThis.crypto?.subtle) {
-    const d = await crypto.subtle.digest("SHA-256", data);
-    return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, "0")).join("");
-  }
-  // Non-secure-context fallback (FNV-1a). Weaker, but these hashes only ever
-  // compare a device's own states against each other — never cross devices.
-  let h = 0x811c9dc5;
-  for (const byte of data) h = Math.imul(h ^ byte, 0x01000193) >>> 0;
-  return `fnv-${h.toString(16)}-${data.length}`;
-}
-
 /**
  * Fingerprint of a doc's content, ignoring `modifiedAt`. Normalized first so a
  * doc and its written-then-reread self hash identically.
@@ -96,32 +86,6 @@ export const bareFingerprint = (doc: StoryDoc): Promise<string> => fingerprint(w
 
 export { lastSyncedKey } from "@/lib/syncBaseline";
 
-// ---- "Last edited here" per project (display only, like modifiedAt) -----------
-
-const lastEditKey = (docId: string) => `estoria:sync:lastEdit:${docId}`;
-
-/**
- * Note that the project was just edited on this device (called on every
- * successful auto-save). Only used to tell the user which side *looks* newer
- * in a conflict — never for conflict logic, same rule as `modifiedAt`.
- */
-export function recordLocalEdit(docId: string): void {
-  try {
-    localStorage.setItem(lastEditKey(docId), String(Date.now()));
-  } catch {
-    // Display-only nicety; losing it just hides the "newer" hint.
-  }
-}
-
-export function getLocalEditedAt(docId: string): number | null {
-  try {
-    const v = Number(localStorage.getItem(lastEditKey(docId)));
-    return Number.isFinite(v) && v > 0 ? v : null;
-  } catch {
-    return null;
-  }
-}
-
 // ---- Canonical file I/O ------------------------------------------------------
 
 export function canonicalFileName(doc: StoryDoc): string {
@@ -138,11 +102,11 @@ async function readCanonical(
   folder: SyncFolder,
   projectId: string,
   fileName: string
-): Promise<{ doc: StoryDoc; rev?: string } | null | "unlinked"> {
+): Promise<{ doc: StoryDoc; rev?: string; displaced?: true } | null | "unlinked"> {
   const file = await folder.readLive(projectId, fileName);
   if (!file || file === "unlinked") return file;
   try {
-    return { doc: normalizeDoc(JSON.parse(file.text)), rev: file.rev };
+    return { doc: normalizeDoc(JSON.parse(file.text)), rev: file.rev, displaced: file.displaced };
   } catch (e) {
     // A too-new file must surface as exactly that — syncing over it from an
     // older app would silently drop the fields this app doesn't know.
@@ -214,7 +178,8 @@ async function recordIfStill(was: string | null | undefined, ...agreed: Paramete
   if (getLastSynced(agreed[0], agreed[1]) === was) setLastSynced(...agreed);
 }
 
-function locked<T>(fn: () => Promise<T>): Promise<T> {
+/** Not re-entrant: nothing inside may call something that takes the lock itself. */
+export function locked<T>(fn: () => Promise<T>): Promise<T> {
   const run = async (): Promise<T> => {
     try {
       return await fn();
@@ -310,6 +275,13 @@ export function syncProject(source: StoryDoc | (() => StoryDoc)): Promise<SyncOu
     const last = getLastSynced(folder.target, doc.id);
     const lastBare = getLastBare(folder.target, doc.id);
     const fileName = canonicalFileName(doc);
+    try {
+      await folder.finishUpload?.(doc.id);
+    } catch (e) {
+      // Refused for good. The caller says so, once; the next Sync carries on.
+      if (e instanceof DriveRequestError) folder.dropUploadCheck?.(doc.id);
+      throw e;
+    }
     let read: Awaited<ReturnType<typeof readCanonical>>;
     try {
       read = await readCanonical(folder, doc.id, fileName);
@@ -330,7 +302,11 @@ export function syncProject(source: StoryDoc | (() => StoryDoc)): Promise<SyncOu
 
     const remote = read.doc;
     const remoteHash = await fingerprint(remote);
+    // The file holds this copy, not `remote` (`SyncFileRead.displaced`): agreeing
+    // on `remote` has to write it, and nothing is loaded without asking.
+    const under = !!read.displaced;
     if (remoteHash === localHash) {
+      if (under) await writeLiveDoc(folder, doc.id, fileName, doc, read.rev);
       await record(folder.target, doc.id, localHash, localBare);
       return { kind: "in-sync", fileName, backup: await writeRotatingBackup(folder, doc) };
     }
@@ -366,7 +342,7 @@ export function syncProject(source: StoryDoc | (() => StoryDoc)): Promise<SyncOu
         },
       };
     };
-    if (localHash === last) return pull();
+    if (localHash === last && !under) return pull();
 
     // Both changed, but on one side or both only in the Pace log or the
     // proofread record. Those merge cell by cell (`PaceLog`, `ProofLog`), so
@@ -376,7 +352,7 @@ export function syncProject(source: StoryDoc | (() => StoryDoc)): Promise<SyncOu
     if (localBare === remoteBare || (remoteBare === lastBare && ownsLastSynced(folder.target, doc.id))) {
       const merged = localBare === remoteBare ? keepRecords(remote, doc) : keepRecords(doc, remote);
       const mergedHash = await fingerprint(merged);
-      if (mergedHash !== remoteHash) await writeLiveDoc(folder, doc.id, fileName, merged, read.rev);
+      if (mergedHash !== remoteHash || under) await writeLiveDoc(folder, doc.id, fileName, merged, read.rev);
       const backup = await writeRotatingBackup(folder, merged);
       const mergedBare = await bareFingerprint(merged);
       const commit = () => recordIfStill(last, folder.target, merged.id, mergedHash, mergedBare);
@@ -386,7 +362,7 @@ export function syncProject(source: StoryDoc | (() => StoryDoc)): Promise<SyncOu
     }
 
     // Only this copy's records moved: take the file's writing, keeping them.
-    if (localBare === lastBare) return pull();
+    if (localBare === lastBare && !under) return pull();
 
     const localEditedAt = getLocalEditedAt(doc.id);
     return {
@@ -513,6 +489,26 @@ export function resolveConflict(
 // ---- Auto-save mirror (background push) -----------------------------------------
 
 /**
+ * Whether a chapter with text in the file has none here because its record is
+ * gone. One the writer emptied holds "" and counts 0, and one never written in
+ * has no text in the file either.
+ */
+function lostChapters(doc: StoryDoc, file: StoryDoc): boolean {
+  const gone = new Set<string>();
+  mapChapters(doc, (bookId, draftId, c) => {
+    if (c.manuscript === undefined && c.words > 0) gone.add(proseKey({ projectId: "", bookId, draftId, chapterId: c.id }));
+    return c;
+  });
+  let lost = false;
+  if (gone.size)
+    mapChapters(file, (bookId, draftId, c) => {
+      if (c.manuscript && gone.has(proseKey({ projectId: "", bookId, draftId, chapterId: c.id }))) lost = true;
+      return c;
+    });
+  return lost;
+}
+
+/**
  * Mirror local auto-save into the canonical file — but only as a pure
  * fast-forward (file absent, identical, or unchanged since we last agreed).
  * If the file moved on its own, leave it alone and report "behind" so the UI
@@ -523,13 +519,17 @@ export function resolveConflict(
  * written to, those folded into both. `fold` hands them to local state and says
  * whether it could.
  *
+ * `hold` is asked only when a write would blank chapters whose text the file
+ * has and this browser lost: true leaves the file alone ("behind").
+ *
  * Background-safe: prompt-free (query-only permission) and swallows I/O
  * errors into "unavailable" — a failed mirror is not an event, the next
  * save or Sync click will retry.
  */
 export function pushCanonicalIfSafe(
   source: StoryDoc | (() => StoryDoc | null),
-  fold?: (from: Pick<StoryDoc, "pace" | "proofread">) => boolean
+  fold?: (from: Pick<StoryDoc, "pace" | "proofread">) => boolean,
+  hold?: () => boolean
 ): Promise<"created" | "updated" | "in-sync" | "behind" | "unlinked" | "missing" | "account-changed" | "unavailable"> {
   // A read-only window never writes, in the background or otherwise.
   if (isReadOnly()) return Promise.resolve("unavailable" as const);
@@ -548,6 +548,13 @@ export function pushCanonicalIfSafe(
     const last = getLastSynced(folder.target, doc.id);
     const lastBare = getLastBare(folder.target, doc.id);
     const fileName = canonicalFileName(doc);
+    try {
+      await folder.finishUpload?.(doc.id);
+    } catch (e) {
+      // A save may be lying under the last upload that Drive won't hand over: Sync says so.
+      if (e instanceof DriveRequestError) return "behind" as const;
+      throw e;
+    }
     let read: Awaited<ReturnType<typeof readCanonical>>;
     try {
       read = await readCanonical(folder, doc.id, fileName);
@@ -570,16 +577,20 @@ export function pushCanonicalIfSafe(
     }
     const remoteHash = await fingerprint(read.doc);
     if (remoteHash === localHash) {
+      if (read.displaced) await writeLiveDoc(folder, doc.id, fileName, doc, read.rev);
       await record(folder.target, doc.id, localHash, localBare);
       return "in-sync" as const;
     }
+    const held = () => !!hold && lostChapters(doc, read.doc) && hold();
     if (remoteHash === last) {
+      if (held()) return "behind" as const;
       await writeLiveDoc(folder, doc.id, fileName, doc, read.rev);
       await record(folder.target, doc.id, localHash, localBare);
       return "updated" as const;
     }
     if (localBare === lastBare) adoptLastSynced(folder.target, doc.id, localBare);
     if (fold && (await bareFingerprint(read.doc)) === lastBare && ownsLastSynced(folder.target, doc.id)) {
+      if (held()) return "behind" as const;
       const merged = keepRecords(doc, read.doc);
       await writeLiveDoc(folder, doc.id, fileName, merged, read.rev);
       const mergedHash = await fingerprint(merged);
@@ -595,6 +606,7 @@ export function pushCanonicalIfSafe(
     const name = e instanceof Error ? e.name : "";
     if (name === "DriveFileMissingError") return "missing" as const;
     if (name === "DriveAccountChangedError") return "account-changed" as const;
+    if (name === "DriveRevisionMovedError") return "behind" as const;
     return "unavailable" as const;
   });
 }

@@ -57,6 +57,15 @@ export class DriveRequestError extends Error {
   }
 }
 
+/** Drive won't hand over a version that an upload may have covered, so it can't be kept as a copy. */
+export class DriveVersionRefusedError extends DriveRequestError {
+  constructor(status: number, reason?: string) {
+    super(status, reason);
+    this.name = "DriveVersionRefusedError";
+    this.message = "Another device's save may be hidden. Check version history in Drive soon.";
+  }
+}
+
 /** The project's linked file is trashed or no longer visible to Estoria. Never silently recreated. */
 export class DriveFileMissingError extends Error {
   constructor() {
@@ -67,10 +76,13 @@ export class DriveFileMissingError extends Error {
   }
 }
 
-/** The file moved on between reading it and writing it (H4): re-run the compare. */
+/**
+ * The file moved on between reading it and writing it (H4): re-run the compare.
+ * Thrown before anything is written, or once what an upload covered is kept as a copy.
+ */
 export class DriveRevisionMovedError extends Error {
   constructor() {
-    super("The Drive file changed while syncing. Nothing was overwritten. Press Sync again.");
+    super("File changed on Drive. Both versions kept. Sync again.");
     this.name = "DriveRevisionMovedError";
   }
 }

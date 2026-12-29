@@ -174,6 +174,12 @@ a Drive adapter implements — one file per project.
 - **Writes:** only projects whose map changed are stringified and written —
   usually just the open one. Pad first, shell, then IndexedDB; the pad entry is
   cleared once its write lands.
+- **Longest wait for a save (2026-12-28):** a save waits for a pause in typing,
+  but never longer than 2 s for prose or 5 s for the map, so nonstop typing is
+  still saved.
+- **Lost database connection (2026-12-28):** if the browser drops the IndexedDB
+  connection, the next read or write opens it again and is tried once more. If
+  that fails too, the save error shows as before.
 - **Deletes:** a project leaves storage only when the last shell listed it and
   the snapshot holds it nowhere (`deleteProject`); its map, prose and pictures
   go in one transaction.
@@ -421,6 +427,7 @@ estoria/
    │  ├─ driveFolder.ts       # DriveFolder: file by ID, ask before create, rename in
    │  │                       #   place, revision check, trash on prune
    │  ├─ driveProjects.ts     # Open from Google Drive, Back up all, new-project files
+   │  ├─ driveLine.ts         # the footer's Drive text, and which one wins
    │  ├─ driveSession.ts      # connect / disconnect / chooser state, "backed up" times
    │  ├─ drivePicker.ts       # Google Picker, loaded on click only
    │  ├─ merge.ts             # per-entity conflict merge over sync.ts's diff, incl.
@@ -1136,7 +1143,33 @@ not looked up by name (Drive allows two files with one name).
   keeps following it. (Folder sync still writes a new file on rename.)
 - **Revision check before every write** (H4): a write carries the revision it
   read; if Drive's moved, the write aborts and the compare re-runs. Conflict
-  resolution passes it too, so a phone write during the dialog isn't lost.
+  resolution passes it too, so a phone write during the dialog isn't lost. The
+  file is checked again before every retry of the upload as well (2026-12-28): if
+  the last try had landed and only its reply was lost, that counts as done.
+- **A save that lands during an upload** (H4, 2026-12-28). Drive documents no
+  "write only if unchanged", so the check above leaves a gap of a moment. After
+  every live upload, `DriveFolder.finishUpload` compares Drive's version list
+  with the one read just before. A version that is neither ours nor the newest
+  was covered. It is downloaded, written to the folder as
+  `<slug>-conflict-<stamp>-other-device.estoria.json`, and offered by the next compare: the
+  footer says "changed elsewhere, press Sync", and Sync opens the usual conflict
+  dialog with that version as the file's side (`SyncFileRead.displaced`). It is
+  never loaded without asking, and Read only shows the file as it is. The check is kept in the project's link until it
+  is finished, so a reload or a lost reply can't skip it. If Drive refuses to
+  hand the version over, Sync says once "Another device's save may be hidden.
+  Check version history in Drive soon." and then carries on. Any other refusal
+  keeps its own text, "Google Drive refused the request (…)".
+  - A Sync that finds the file moved, before or during its upload, says "File
+    changed on Drive. Both versions kept. Sync again." By then either nothing
+    was written, or what the upload covered is kept as a conflict copy.
+  - Uses `revisions.list`, `revisions.update` (`keepForever`, which Google
+    requires before an older version can be downloaded) and `revisions.get`. All
+    three accept `drive.file`. A version read this way stays marked "keep
+    forever" in Drive.
+  - Assumed, not documented: every upload gets its own version. If the newest
+    version isn't in the list yet, the check runs again later, for up to an hour,
+    then settles with what is listed. Not tested on
+    real Drive. If Drive won't list versions at all, uploads go on unchecked.
 - If the linked file was trashed, Sync says it "can't see this project's Drive
   file" and creates nothing.
 
@@ -1144,16 +1177,42 @@ not looked up by name (Drive allows two files with one name).
 
 - **Mirror throttle** (H13): after edits settle, at most once every 30 s while
   typing (about 2.5 s after a pause), and straight away when the tab is hidden.
+  A round with nothing to send doesn't start the 30 s.
   A closing tab can't carry a multi-MB upload, so the last ≤30 s reach Drive
   on the next open; the status line shows it meanwhile. Folder sync keeps 2.5 s.
+- **Every project with unsent edits is pushed, not just the open one**
+  (2026-12-28, `lib/driveOutbox.ts`). A save marks each project it changed
+  (`lib/unsent.ts`): `estoria:sync:lastEdit:<id>` is the last edit saved here,
+  `estoria:drive:sent:<id>` the edit the last successful push carried. They
+  differ while something is waiting, so an edit made during a push stays
+  waiting, and so does everything across a reload. Each push is the mirror's
+  usual fast-forward: a newer Drive file is never written over. A project that
+  isn't open and needs a person (changed elsewhere, file missing, another
+  account) is asked about again once it is edited or opened. A mark that storage
+  has no room for is kept by the tab, until it is reloaded.
+- **Opening a project compares it with Drive once**, marked or not, and so does
+  starting Estoria, so the footer can say its file is in the trash, not linked or
+  under another account.
+- **Chapters missing here never blank the file.** If a chapter has text in the
+  Drive file, and here has a word count but no manuscript record, the project is
+  held back and stays marked while it is closed, or open and not yet edited. An
+  emptied chapter is `""`, not missing, and goes up.
+- **Retries:** a round of pushes runs after a save, when the tab is hidden, on
+  focus, on `online`, when sign-in or the kill switch comes back, and every 5
+  minutes. The first project Drive can't be reached for ends the round and goes
+  last in the next. After a failure, saves and focus wait 1 minute, doubling to 5.
+  Nothing is sent while signed out, paused, offline or in Read only.
 - **Resumable upload** over 4 MB (a big project is 15-18 MB; a 5 MB project
   was checked on prod).
 - **No re-downloads** (Session 67): `DriveFolder` keeps the newest two copies
   per file and revision in memory, so a mirror write or a focus check on an
   unchanged file costs a metadata call only.
 - **Backoff** on 429 and 5xx (a few retries at 1 s, 2 s, 4 s…), then the
-  next save tries again. Offline is "will retry", never "needs reconnecting".
+  next round tries again. Offline is "will retry", never "needs reconnecting".
 - **Two tabs** take turns through a Web Lock (`estoria-sync`), as on the folder.
+  They share the unsent marks and look again when their turn comes, so one edit
+  goes up once. A new project's file is made in one turn too: is it linked, is
+  the name free, create.
 
 **Backups and copies.** Same rules as the folder (above): a rotating backup on
 every explicit Sync, newest 5 kept, never from the mirror; conflict copies and
@@ -1166,12 +1225,16 @@ pruned by it.
 
 **What the person sees.**
 
-- **Footer status line** (H9): "backed up to Drive N min ago", "not backed up
+- **Footer status line** (H9): "backed up to Drive N min ago" (only while
+  nothing newer is waiting, as in the Projects window), "not backed up
   to Drive for N" (edits waiting over 30 minutes), "not backed up to Drive yet,
   press Sync", "changed elsewhere, press Sync", "Google Drive needs
   reconnecting" (+ Reconnect), "Drive backup
   paused", "Drive offline, will retry", "can't see this project's Drive file",
-  "backed up under another account, press Sync". The folder icon becomes
+  "backed up under another account, press Sync". When none of the others applies
+  and the open project's oldest unsent edit is more than a minute old, "waiting
+  for Drive"; before that, nothing (`lib/driveLine.ts`). The minute starts again
+  when a project is opened, until its file has been looked at. The folder icon becomes
   "Google Drive · click for files & restore"; history and File → Import and save → Backups list
   the Drive files.
 - **Projects window:** each project's Drive state ("On Drive · backed up N ago",

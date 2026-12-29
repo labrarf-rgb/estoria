@@ -1,15 +1,18 @@
-import { parseCopyName } from "@/lib/backup";
+import { fileStamp, parseCopyName } from "@/lib/backup";
 import { drive, type DriveApi, type DriveFile } from "@/lib/drive";
 import { DRIVE_CONFIG } from "@/lib/driveConfig";
-import { assertWritable } from "@/lib/readOnly";
+import { assertWritable, isReadOnly } from "@/lib/readOnly";
 import {
   DriveAccountChangedError,
   DriveDuplicateError,
   DriveFileMissingError,
   DriveOfflineError,
   DrivePausedError,
+  DriveRequestError,
   DriveRevisionMovedError,
+  DriveVersionRefusedError,
 } from "@/lib/driveErrors";
+import { sha256Hex } from "@/lib/sha256";
 import { forgetLastSynced } from "@/lib/syncBaseline";
 import type { SyncFileEntry, SyncFileRead, SyncFolder } from "@/lib/syncFolder";
 import { drivePaused, driveFolderRef, setDriveFolderRef, type DriveFolderRef } from "@/lib/syncTarget";
@@ -30,7 +33,11 @@ import { drivePaused, driveFolderRef, setDriveFolderRef, type DriveFolderRef } f
  * - **H3:** a renamed project renames its file in place, so the phone, which
  *   follows the file, keeps following it.
  * - **H4:** a live write first checks the file's revision against the one the
- *   compare read; if it moved, nothing is written.
+ *   compare read; if it moved, nothing is written. Drive has no "write only if
+ *   unchanged", so another device can still save between that check and the
+ *   upload landing. Every upload is therefore checked afterwards against
+ *   Drive's version history (`finishUpload`), and a save found underneath is
+ *   copied out and offered by the next compare.
  * - **H7:** removing (backup pruning) moves files to Drive's trash.
  * - **H16:** a project linked under another Google account than the one
  *   connected now raises `DriveAccountChangedError` instead of reading, and
@@ -46,6 +53,31 @@ export interface DriveLink {
   fileId: string;
   /** The account it was linked under (H16). */
   account?: string;
+  /** An upload not yet known to have landed cleanly. Kept across a reload. */
+  upload?: UploadCheck;
+  /** Another device's save that our upload covered: version `rev`, under our version `head`. */
+  displaced?: { rev: string; head: string };
+}
+
+interface UploadCheck {
+  /** The version it was written over. */
+  from: string;
+  /** Every version there was before it. */
+  before: string[];
+  /** SHA-256 of what was sent, to know our own version again if Drive's reply was lost. */
+  hash: string;
+  /** The version it made, once Drive has said. */
+  mine?: string;
+  /** When it was sent. */
+  at: number;
+}
+
+/** How long to wait for Drive to list a version it says exists, before settling with the ones it does. */
+const LISTED_WITHIN_MS = 60 * 60 * 1000;
+
+/** The last try had landed after all; only its reply was lost. */
+class UploadLanded {
+  constructor(readonly file: DriveFile) {}
 }
 
 export interface LinkStore {
@@ -88,6 +120,15 @@ const newestFirst = (a: DriveFile, b: DriveFile) => (b.modifiedTime ?? "").local
 
 /** A project's live file, as opposed to its backups, conflict copies and saved copies. */
 export const isLiveFileName = (name: string) => name.endsWith(".estoria.json") && !parseCopyName(name);
+
+function isJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export class DriveFolder implements SyncFolder {
   readonly target = "drive" as const;
@@ -188,21 +229,167 @@ export class DriveFolder implements SyncFolder {
     return meta;
   }
 
+  private patchLink(projectId: string, patch: Partial<DriveLink>): void {
+    const link = this.links.get(projectId);
+    if (link) this.links.set(projectId, { ...link, ...patch });
+  }
+
   async readLive(projectId: string): Promise<SyncFileRead | "unlinked"> {
     // Metadata before content: if the file moves in between, the revision we
     // hold is the older one, so the next write's check fails safe.
     const file = await this.linkedFile(projectId);
     if (file === "unlinked") return file;
+    const under = this.links.get(projectId)?.displaced;
+    // A read-only window shows the file as it is; it can't offer a choice.
+    if (under && under.head === file.headRevisionId && !isReadOnly()) {
+      try {
+        return { text: await this.versionText(file.id, under.rev), rev: under.head, displaced: true };
+      } catch (e) {
+        // Drive no longer has it. Its copy is in the folder.
+        if (!(e instanceof DriveRequestError)) throw e;
+        this.patchLink(projectId, { displaced: undefined });
+      }
+    }
     return { text: await this.liveText(file), rev: file.headRevisionId };
   }
 
   async writeLive(projectId: string, name: string, text: string, opts?: { expectRev?: string }): Promise<void> {
     this.guard();
+    await this.finishUpload(projectId);
+    // The versions there are now, listed before the revision check below: a
+    // save that lands after this either fails that check or isn't on the list.
+    const before = await this.versionsBefore(projectId);
     const file = await this.linkedFile(projectId);
     if (file === "unlinked") throw new Error("This project isn't linked to a Drive file yet.");
-    if (opts?.expectRev && file.headRevisionId !== opts.expectRev) throw new DriveRevisionMovedError();
+    const from = file.headRevisionId;
+    if (opts?.expectRev && from !== opts.expectRev) throw new DriveRevisionMovedError();
     if (file.name !== name) await this.api.rename(file.id, name);
-    this.remember(await this.api.update(file.id, text), text);
+
+    const check = from && before ? { from, before, hash: await sha256Hex(text), at: Date.now() } : undefined;
+    if (check) this.patchLink(projectId, { upload: check });
+    let landed: DriveFile;
+    try {
+      landed = await this.api.update(file.id, text, async () => {
+        const now = await this.api.get(file.id);
+        if (!now || now.trashed) throw new DriveFileMissingError();
+        if (now.headRevisionId === from) return;
+        throw (await this.liveText(now)) === text ? new UploadLanded(now) : new DriveRevisionMovedError();
+      });
+    } catch (e) {
+      // A try whose reply was lost may have covered a save: keep it before saying so.
+      if (e instanceof DriveRevisionMovedError) await this.finishUpload(projectId);
+      if (!(e instanceof UploadLanded)) throw e;
+      landed = e.file;
+    }
+    this.remember(landed, text);
+    this.patchLink(projectId, { displaced: undefined });
+    if (!check || !landed.headRevisionId) return;
+
+    const upload = { ...check, mine: landed.headRevisionId };
+    this.patchLink(projectId, { upload });
+    let clean: boolean;
+    try {
+      clean = await this.settleUpload(projectId, landed.id, upload);
+    } catch {
+      return; // It landed; `finishUpload` looks again later.
+    }
+    if (!clean) throw new DriveRevisionMovedError();
+  }
+
+  /** The version IDs a file has now, or null if Drive won't list them (then uploads go unchecked). */
+  private async versionsBefore(projectId: string): Promise<string[] | null> {
+    const link = this.links.get(projectId);
+    if (!link) return null;
+    try {
+      return (await this.api.revisions(link.fileId)).map((r) => r.id);
+    } catch (e) {
+      // Missing or refused: `linkedFile` says what is wrong, if anything is.
+      if (e instanceof DriveRequestError) return null;
+      throw e;
+    }
+  }
+
+  async finishUpload(projectId: string): Promise<void> {
+    const link = this.links.get(projectId);
+    if (!link?.upload) return;
+    if (link.account && this.account && link.account !== this.account) return;
+    await this.settleUpload(projectId, link.fileId, link.upload);
+  }
+
+  dropUploadCheck(projectId: string): void {
+    this.patchLink(projectId, { upload: undefined });
+  }
+
+  /** An older version's content, kept in memory like the live one. */
+  private async versionText(fileId: string, rev: string): Promise<string> {
+    const key = `${fileId}@${rev}`;
+    const known = this.copies().get(key);
+    if (known) return known.text;
+    const text = await this.api.downloadRevision(fileId, rev);
+    this.remember({ id: key, name: "", headRevisionId: rev }, text);
+    return text;
+  }
+
+  /** A covered version's content, marked to be kept first: Drive only hands over one that is. */
+  private async coveredText(fileId: string, rev: string): Promise<string> {
+    this.guard();
+    try {
+      await this.api.keepRevision(fileId, rev);
+      return await this.versionText(fileId, rev);
+    } catch (e) {
+      throw e instanceof DriveRequestError ? new DriveVersionRefusedError(e.status, e.reason) : e;
+    }
+  }
+
+  /**
+   * Look for versions that appeared while an upload was on its way. Any other
+   * than ours and the newest was covered: its content is copied into the folder
+   * as a conflict copy, and if ours is the one on top, `readLive` offers it.
+   * True when there was nothing to find. Throws while Drive can't say.
+   */
+  private async settleUpload(projectId: string, fileId: string, upload: UploadCheck): Promise<boolean> {
+    const file = await this.api.get(fileId);
+    if (!file || file.trashed) throw new DriveFileMissingError();
+    const head = file.headRevisionId;
+    const neverLanded = () => {
+      this.patchLink(projectId, { upload: undefined });
+      return true;
+    };
+    if (!upload.mine && head === upload.from) return neverLanded();
+    const all = await this.api.revisions(fileId);
+    const listed = (rev?: string) => all.some((r) => r.id === rev);
+    // Not caught up yet, or, after a long while, a version Drive has since let go of.
+    if ((!listed(head) || (upload.mine && !listed(upload.mine))) && Date.now() - upload.at < LISTED_WITHIN_MS)
+      throw new DriveOfflineError();
+    const known = new Set([...upload.before, upload.from, upload.mine]);
+    const fresh = all
+      .filter((r) => !known.has(r.id))
+      .sort((a, b) => (a.modifiedTime ?? "").localeCompare(b.modifiedTime ?? ""));
+
+    let mine = upload.mine;
+    const others: Array<{ rev: string; text: string }> = [];
+    for (const { id: rev } of fresh) {
+      if (rev === head && mine) continue; // the live file: the next compare reads it
+      const text = rev === head ? await this.liveText(file) : await this.coveredText(fileId, rev);
+      if ((await sha256Hex(text)) === upload.hash) {
+        // Drive's reply can have named another device's newer version as ours:
+        // then what was remembered under it is wrong.
+        if (mine) this.copies().delete(fileId);
+        mine = rev;
+      } else if (rev !== head) others.push({ rev, text });
+    }
+    if (!mine) return neverLanded();
+    const slug = file.name.replace(/\.estoria\.json$/, "");
+    for (const [i, other] of others.entries()) {
+      // Its own ending, so it never lands on a copy a conflict choice made this second.
+      const stamp = fileStamp(new Date(Date.now() + i * 1000));
+      await this.write(`${slug}-conflict-${stamp}-other-device.estoria.json`, other.text);
+    }
+    const newest = others[others.length - 1];
+    // One cut off half way is kept as a copy but not offered: Sync couldn't read it.
+    const displaced = newest && head === mine && isJson(newest.text) ? { rev: newest.rev, head: mine } : undefined;
+    this.patchLink(projectId, { upload: undefined, displaced });
+    return !newest && head === mine;
   }
 
   // ---- Linking a project to its file (the "needs-link" answers) --------------------
@@ -229,9 +416,8 @@ export class DriveFolder implements SyncFolder {
     const before = this.links.get(projectId);
     // A different file (or the same ID under another account) starts with no
     // agreement, so its first Sync is a conflict if it differs (H1, H16).
-    if (!before || before.fileId !== fileId || before.account !== this.account) {
-      forgetLastSynced("drive", projectId);
-    }
+    if (before?.fileId === fileId && before.account === this.account) return;
+    forgetLastSynced("drive", projectId);
     this.links.set(projectId, { fileId, account: this.account });
   }
 

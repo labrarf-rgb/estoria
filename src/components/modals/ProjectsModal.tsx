@@ -18,7 +18,9 @@ import { driveAuth } from "@/lib/driveAuth";
 import { driveSyncFolder } from "@/lib/driveFolder";
 import { pickFromDrive } from "@/lib/drivePicker";
 import { backUpAll, openFromDrive, type BackupResult } from "@/lib/driveProjects";
-import { ago, backedUpAt, useDriveSession } from "@/lib/driveSession";
+import { isWaiting } from "@/lib/driveOutbox";
+import { ago, useDriveSession } from "@/lib/driveSession";
+import { backedUpAt } from "@/lib/unsent";
 import { activeTarget } from "@/lib/syncTarget";
 
 /** "Short story · 7 scenes · 4.3k words", "Series · 3 books · 8 chapters". */
@@ -443,7 +445,7 @@ function DriveState({
   id: string;
   result?: BackupResult | "working";
 }) {
-  const at = backedUpAt(id);
+  const at = isWaiting(id) ? null : backedUpAt(id);
   const [text, warn] =
     result === "working"
       ? ["Backing up…", false]

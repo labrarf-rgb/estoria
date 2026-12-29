@@ -7316,3 +7316,28 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
   lack its Download button until a reload; a phone save during a web upload is overwritten; a failed Drive backup
   isn't retried until the next save or a reload.
 - **After release:** reload every open tab. Old forgotten copies may be listed once under "Couldn't be read".
+
+### 2026-12-29 — Drive: every edit gets there, and phone saves survive an upload
+
+- **Why:** three gaps from the 2026-12-28 review. A failed backup wasn't retried until the next save or a reload,
+  switching projects soon after an edit left it off Drive, and a phone save during a web upload was overwritten.
+- **Unsent edits:** every project with edits not yet on Drive is pushed until it succeeds, open or not, and across
+  reloads. The footer no longer says "backed up" over newer text. Opening a project compares it with Drive once.
+- **Phone saves:** the file is checked before every try, and Drive's version list after every upload. A covered save is
+  kept as a conflict copy ending `-other-device` and offered on Sync.
+- **Missing chapters:** a project whose chapter records are gone here is held back, so blanks don't reach its file by
+  themselves.
+- **Wording (Ray approved):** "waiting for Drive" after a minute; "File changed on Drive. Both versions kept. Sync
+  again."; "Another device's save may be hidden. Check version history in Drive soon."
+- **Code:** new `driveOutbox.ts`, `driveLine.ts`, `unsent.ts`, `sha256.ts`; `driveFolder.ts`, `drive.ts`, `sync.ts`,
+  `Footer.tsx` and wiring. SPECS.md updated, with the save limits and reconnect from the last release added. No schema,
+  file format or Drive permission change.
+- **Review (Opus, a session that wrote none of it):** five side effects found and repaired, then re-checked.
+- **Verified:** `npm test` 1070, typecheck, browser runs against a fake Drive. **Not tested before release: real
+  Drive**, Safari, Firefox, iPad, a real phone. The local sign-in server has no Google secret, so Ray chose to test on
+  the live site with a throwaway project.
+- **Assumed about Drive:** every upload gets its own version, and it is listed soon after.
+- **Still open:** a new project's first backup can be missed if Drive is unreachable and the writer switches away;
+  long footer messages squeeze the saved text around 900 to 1024 px; folder sync still has the project-switching gap;
+  a project held back for missing chapters doesn't say why.
+- **After release:** reload every open tab.

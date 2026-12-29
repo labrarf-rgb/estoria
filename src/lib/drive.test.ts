@@ -153,3 +153,47 @@ describe("failures", () => {
     expect(sleeps).toEqual([]);
   });
 });
+
+describe("a live file's upload (H4)", () => {
+  it("looks again before every retry, a refreshed sign-in included, and not before the first try", async () => {
+    replies.push({ status: 503 }, { status: 401 }, { status: 200, body: { id: "f1" } });
+    let looks = 0;
+    await api().update("f1", "{}", async () => void looks++);
+    expect(requests).toHaveLength(3);
+    expect(looks).toBe(2);
+  });
+
+  it("sends nothing more once that look says stop", async () => {
+    replies.push("network-error");
+    const stop = new Error("the file moved");
+    await expect(api().update("f1", "{}", () => Promise.reject(stop))).rejects.toBe(stop);
+    expect(requests).toHaveLength(1);
+  });
+
+  it("looks before the content of a big one goes up, since opening the session took time", async () => {
+    replies.push({ status: 200, headers: { location: "https://upload/session" } });
+    const stop = new Error("the file moved");
+    await expect(api().update("f1", "x".repeat(RESUMABLE_OVER + 1), () => Promise.reject(stop))).rejects.toBe(stop);
+    expect(requests.map((r) => r.method)).toEqual(["PATCH"]);
+  });
+
+  it("lists every page of versions", async () => {
+    replies.push(
+      { status: 200, body: { revisions: [{ id: "r1" }], nextPageToken: "p2" } },
+      { status: 200, body: { revisions: [{ id: "r2" }] } }
+    );
+    expect((await api().revisions("f1")).map((r) => r.id)).toEqual(["r1", "r2"]);
+    expect(new URL(requests[0].url).pathname).toBe("/drive/v3/files/f1/revisions");
+    expect(params(requests[1].url).get("pageToken")).toBe("p2");
+  });
+
+  it("marks an older version to keep, then downloads it by its own address", async () => {
+    replies.push({ status: 200, body: {} }, { status: 200, body: "the phone's text" });
+    const drive = api();
+    await drive.keepRevision("f1", "r1");
+    expect(await drive.downloadRevision("f1", "r1")).toBe("the phone's text");
+    expect(requests.map((r) => r.method)).toEqual(["PATCH", "GET"]);
+    expect(JSON.parse(requests[0].body!)).toEqual({ keepForever: true });
+    expect(params(requests[1].url).get("alt")).toBe("media");
+  });
+});

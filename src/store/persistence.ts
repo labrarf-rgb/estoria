@@ -61,6 +61,7 @@ import {
 import { padHash, claimPads, disownPads, dropSpilled, judgePad, ownPads, padOwners, signPads, spilled, TAB_ID, type PadEntry } from "@/store/pads";
 import { mergeLibrary, same, type Library } from "@/store/tabMerge";
 import { forgetLastSynced } from "@/lib/syncBaseline";
+import { markEdited } from "@/lib/unsent";
 import type { PersistStorage } from "zustand/middleware";
 
 /**
@@ -745,6 +746,8 @@ let padded: { src: Stored; maps: boolean } | null = null;
 function padNow(split: Split, maps: boolean): void {
   padded = { src: split.src, maps: maps || (padded?.src === split.src && padded.maps) };
   const dirty = dirtyOf(split);
+  // Marked now, in case the tab closes before the write, and again once it lands.
+  markEdited([...[...dirty.prose.keys(), ...dirty.images.keys()].map(projectOf), ...(maps ? dirty.maps.keys() : [])]);
   ownPads(dirty.prose, readPad(), (k) => lastProse.get(k), (k) => k);
   writePad(dirty.prose);
   if (!maps) return;
@@ -956,6 +959,8 @@ async function landSplit(maps: boolean): Promise<boolean> {
       }
     }
     if (writes.length) announce();
+    // After the announcement, so a tab that sees the mark also sees there is something to take in.
+    markEdited(writes.map((w) => (w.store === STORE_PROJECTS ? w.key : projectOf(w.key))).filter((id) => split.docs.has(id)));
     if (shellFailed) setSaveStatus({ state: "error", savedAt: saveStatus.savedAt, reason: "storage" });
     else if (mapFailed) setSaveStatus({ state: "error", savedAt: saveStatus.savedAt, reason: "map" });
     else if (maps) markSavedIfClean();
@@ -1102,6 +1107,18 @@ function flushImages(split: Split): void {
     });
 }
 
+/** The projects whose map or words differ from the blob last saved. */
+function changedInBlob(split: Split): string[] {
+  let before = new Map<string, StoryDoc>();
+  try {
+    if (lastBlob !== null) before = docsOfState((JSON.parse(lastBlob) as Stored).state);
+  } catch {
+    // Unreadable: everything counts as changed.
+  }
+  const words = new Set([...split.prose].filter(([k, v]) => lastProse.get(k) !== v).map(([k]) => projectOf(k)));
+  return [...split.docs].filter(([id, d]) => words.has(id) || JSON.stringify(before.get(id)) !== jsonOf(d)).map(([id]) => id);
+}
+
 /**
  * The single-blob layout, synchronous as it always was, so the check and the
  * write are one step. With the payloads in IndexedDB as well (a move to records
@@ -1151,6 +1168,7 @@ function saveBlobLayout(): Promise<boolean> {
   });
   return activeAdapter.saveBlob(value).then(
     () => {
+      markEdited(changedInBlob(split));
       lastBlob = value;
       shellFailed = false;
       markSavedIfClean();
