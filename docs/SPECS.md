@@ -248,7 +248,9 @@ moved, nothing is written: the tab reads it, merges three ways
 - **An idle tab** picks changes up on the `storage` event, and on focus, visible
   and `pageshow` for a frozen one. It waits while it has anything unsaved, had a
   keystroke in the last 2s, is composing text, or holds a focused one-line field.
-  View, open chapter, scroll and caret stay. Picking up writes nothing.
+  View, open chapter, scroll and caret stay. Picking up writes nothing. The
+  caret is put back in the same step as the new text (`lib/keepCaret.ts`), beside
+  the same words, and its line stays at the same height on screen if in view.
 - **Closing a tab** is synchronous and takes no lock: it writes only the crash
   pads. `estoria:pad-owner:v1` (beside the pads, which keep their keys and
   format) records who wrote each entry and over what. An entry is laid over the

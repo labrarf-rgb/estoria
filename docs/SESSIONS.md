@@ -7341,3 +7341,16 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
   long footer messages squeeze the saved text around 900 to 1024 px; folder sync still has the project-switching gap;
   a project held back for missing chapters doesn't say why.
 - **After release:** reload every open tab.
+
+### 2027-01-01 — The caret stays put when another tab saves
+
+- **Why:** with one project open in two tabs, taking in the other tab's save put the caret at the end of the chapter and
+  moved it back a moment later. A key pressed in between could land at the end or out of order. Found while looking into
+  a caret jump Ray saw in a single tab, which this does **not** explain; that one couldn't be reproduced and is parked.
+- **Now:** the text is redrawn and the caret put back in one step, beside the same words even when the chapter changed
+  both above and below it. Its line stays at the same height on screen.
+- **Code:** `keepCaret.ts`, `useStore.ts`; the hidden-copy measuring moved unchanged from `EditLayer.tsx` to the new
+  `textMirror.ts`. SPECS.md updated. No schema, file format or Sync change; Android is unaffected.
+- **Verified:** `npm test` 1076 (six new), typecheck, production build. Not tested by Ray before release, nor in Safari,
+  Firefox or on iPad.
+- **After release:** reload every open tab.

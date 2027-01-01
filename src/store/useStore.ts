@@ -2710,19 +2710,19 @@ export const useStore = create<StoreState>()(
         const textOf = (d: StoryDoc) => d.chapters.find((c) => c.id === s.manuscriptUndo?.chapterId)?.manuscript;
         dropTyping();
         dropProofBursts();
-        const restoreCaret = keepCaret();
-        whileApplyingRemote(() =>
-          set({
-            doc,
-            projectStash,
-            ...(s.openCh !== null && !doc.chapters.some((c) => c.id === s.openCh)
-              ? { openCh: null, view: "board" as View }
-              : {}),
-            // An undo of text another tab has since changed would take that with it.
-            ...(s.manuscriptUndo && textOf(doc) !== textOf(s.doc) ? { manuscriptUndo: null } : {}),
-          })
+        keepCaret(() =>
+          whileApplyingRemote(() =>
+            set({
+              doc,
+              projectStash,
+              ...(s.openCh !== null && !doc.chapters.some((c) => c.id === s.openCh)
+                ? { openCh: null, view: "board" as View }
+                : {}),
+              // An undo of text another tab has since changed would take that with it.
+              ...(s.manuscriptUndo && textOf(doc) !== textOf(s.doc) ? { manuscriptUndo: null } : {}),
+            })
+          )
         );
-        restoreCaret();
       },
 
       // Read only: a newer copy from the file replaces this window's project.
