@@ -7354,3 +7354,9 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
 - **Verified:** `npm test` 1076 (six new), typecheck, production build. Not tested by Ray before release, nor in Safari,
   Firefox or on iPad.
 - **After release:** reload every open tab.
+
+### 2027-01-01 — SPECS brought up to date with the Android app
+
+- Docs only. Chapter roles (Android build 87), Proofread marks and the phone's whole-book reader (build 88), and merge rows
+  for relationships (build 86) were still described as missing on the phone. The companion app is no longer "planned",
+  and page counts are marked live. Build 88 is pushed but not yet on Play.
