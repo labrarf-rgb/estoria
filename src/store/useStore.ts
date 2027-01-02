@@ -4,6 +4,7 @@ import {
   dropPlace,
   relabel,
   insertIndex,
+  isRoleTitle,
   numberedCount,
   replaceQuestion,
   roleOf,
@@ -63,6 +64,7 @@ import {
   canBringIn,
   canMakeAnthology,
   fromAnthology,
+  inOrder,
   insertPiece,
   isAnthology,
   movePiece as movePieceIn,
@@ -517,6 +519,8 @@ interface StoreState extends UiState {
   reorderChapters: (ids: string[], targetId: string, after: boolean) => void;
   /** Delete several chapters at once. Refused if it would empty the book. */
   deleteChapters: (ids: string[]) => void;
+  /** Copy chapters and put the copies, as one block, after the last one picked. */
+  duplicateChapters: (ids: string[]) => void;
   /** Add a chapter, or a Prologue / Interlude / Coda / Epilogue, in its place. */
   addChapter: (role?: ChapterRole) => void;
   /** Mark a chapter with a role, or back to an ordinary chapter (null), and move it where that label belongs. */
@@ -1050,6 +1054,17 @@ const rechain = (chapters: Chapter[], old: ChapterLink[]): ChapterLink[] => {
     toId: chapters[i + 1].id,
     type: prevType.get(`${c.id}>${chapters[i + 1].id}`) ?? ("therefore" as const),
   }));
+};
+
+/** Every `id` anywhere in a project: all versions and books, and what is nested in them. */
+const idsIn = (value: unknown, out = new Set<string>()): Set<string> => {
+  if (value && typeof value === "object") {
+    for (const [key, v] of Object.entries(value)) {
+      if (key === "id" && typeof v === "string") out.add(v);
+      else idsIn(v, out);
+    }
+  }
+  return out;
 };
 
 /** A spot for a card inserted mid-book that covers no other: beside its neighbor, else below it. */
@@ -1821,6 +1836,71 @@ export const useStore = create<StoreState>()(
             doc: { ...s.doc, chapters: ordered, links },
             openCh: s.openCh && gone.has(s.openCh) ? null : s.openCh,
           };
+        }),
+
+      /**
+       * Duplicate chapters (docs/SPECS.md, "Multi-select chapters"). The copies
+       * go together after the last picked chapter in story order, keeping their
+       * own order, and take its act (and, in an anthology, its section, so no
+       * section is split in two). Everything a chapter holds is copied, status
+       * included, so a copy can be cut down into the second half of a split.
+       * Proofread marks stay behind: they are keyed by chapter id, so a new id
+       * carries none. Only the version on screen changes. A book's board is then
+       * auto-arranged, which moves every card, hand-placed ones included.
+       */
+      duplicateChapters: (ids) =>
+        set((s) => {
+          if (isPiece(s.doc)) return s;
+          const picked = new Set(ids);
+          const list = isAnthology(s.doc) ? inOrder(s.doc.chapters) : s.doc.chapters;
+          const sources = list.filter((c) => picked.has(c.id));
+          if (sources.length === 0) return s;
+          const anchor = sources[sources.length - 1];
+          const at = list.indexOf(anchor) + 1;
+          const placed = list.slice();
+          let prev = anchor;
+          // `uid` can repeat within a millisecond, and two chapters on one id
+          // share one saved text: draw again until it is new.
+          const taken = idsIn(s.doc);
+          const freshId = (prefix: string) => {
+            let id = uid(prefix);
+            while (taken.has(id)) id = uid(prefix);
+            taken.add(id);
+            return id;
+          };
+          const copies = sources.map((source) => {
+            const filled = filledTitle(s.doc, source.id);
+            // A title that only names the role is a default, like an empty one.
+            const role = usesRoles(s.doc) ? roleOf(source) : null;
+            const keepTitle = !source.title.trim() || (!!role && isRoleTitle(source.title, role));
+            // The whole record, so fields this build doesn't know come too and
+            // nothing is shared with the original.
+            const copy: Chapter = {
+              ...structuredClone(source),
+              id: freshId("c"),
+              act: anchor.act,
+              title: keepTitle ? source.title : `${source.title} (copy)`,
+              ...freeSpot(placed, prev.x + CARD_W + 72, prev.x, prev.y),
+            };
+            copy.refs = copy.refs.map((r) => ({ ...r, id: freshId("r") }));
+            if (isAnthology(s.doc)) {
+              if (anchor.section === undefined) delete copy.section;
+              else copy.section = anchor.section;
+            }
+            if (filled !== undefined && filled === copy.title) rememberFilledTitle(s.doc, copy.id, filled);
+            placed.push(copy);
+            prev = copy;
+            return copy;
+          });
+          const chapters = renumber([...list.slice(0, at), ...copies, ...list.slice(at)]);
+          const links = rechain(chapters, s.doc.links);
+          // An anthology's board is laid out from the order; it has no Auto-arrange.
+          if (isAnthology(s.doc)) return { doc: { ...s.doc, chapters, links } };
+          // A book's board is auto-arranged in the same update, so the copies
+          // sit in their place and no in-between layout is ever saved.
+          const cols = bestColumns(chapters.length, s.boardW, s.boardH);
+          const arranged = autoArrange(chapters, s.arrangeN, cols);
+          return { doc: { ...s.doc, chapters: arranged.chapters, links }, arrangeN: arranged.arrangeN };
         }),
 
       addChapter: (role) =>

@@ -103,6 +103,7 @@ export function Board() {
   const reorderChapter = useStore((s) => s.reorderChapter);
   const reorderChapters = useStore((s) => s.reorderChapters);
   const deleteChapters = useStore((s) => s.deleteChapters);
+  const duplicateChapters = useStore((s) => s.duplicateChapters);
   const autoArrangeBoard = useStore((s) => s.autoArrangeBoard);
   const setDragId = useStore((s) => s.setDragId);
   const openChapter = useStore((s) => s.openChapter);
@@ -669,7 +670,7 @@ export function Board() {
       {selected.size > 0 && (
         <div
           onMouseDown={(e) => e.stopPropagation()}
-          className="scene-bar absolute bottom-[22px] left-1/2 flex -translate-x-1/2 items-center gap-[10px] rounded-2xl border border-rule bg-panel px-[16px] py-[11px] shadow-[0_18px_44px_rgba(0,0,0,0.32)]"
+          className="scene-bar absolute bottom-[22px] left-1/2 flex w-max max-w-[94%] -translate-x-1/2 flex-wrap items-center gap-[10px] rounded-2xl border border-rule bg-panel px-[16px] py-[11px] shadow-[0_18px_44px_rgba(0,0,0,0.32)]"
         >
           <span className="text-[12.5px] font-medium text-ink">
             {selected.size} {selected.size === 1 ? "chapter" : "chapters"} selected
@@ -678,6 +679,15 @@ export function Board() {
             drop one on a chapter to move them all before it
           </span>
           <span className="mx-[2px] h-[20px] w-px bg-rule" />
+          <button
+            onClick={() => {
+              duplicateChapters([...selected]);
+              clearSelection();
+            }}
+            className="rounded-lg border border-rule bg-card px-[12px] py-[6px] text-[12px] font-medium text-ink hover:border-faint"
+          >
+            Duplicate
+          </button>
           <button
             onClick={() => {
               const all = useStore.getState().doc.chapters;

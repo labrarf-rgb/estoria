@@ -7360,3 +7360,20 @@ detail-card restyle and card rearranging (branch rebased onto `8084767`).
 - Docs only. Chapter roles (Android build 87), Proofread marks and the phone's whole-book reader (build 88), and merge rows
   for relationships (build 86) were still described as missing on the phone. The companion app is no longer "planned",
   and page counts are marked live. Build 88 is pushed but not yet on Play.
+
+### 2027-01-02 — Duplicate selected chapters
+
+- **Why:** Ray splits a chapter by duplicating it and cutting each half down. There was no way to copy one.
+- **Now:** the chapter selection bar (book board and anthology) has **Duplicate**. Copies go together after the last
+  selected chapter with everything the chapter holds, status included; pins stay links to the same library item;
+  proofread marks stay with the original. A book's board is auto-arranged in the same update, which moves hand-placed
+  cards. No confirm and no undo.
+- **Code:** `duplicateChapters` in `useStore.ts` (new ids are checked against every id in the project), the buttons in
+  `Board.tsx` and `AnthologyView.tsx`, a wider book selection bar, `duplicateChapters.test.ts`. SPECS.md updated. No
+  schema or file format change.
+- **Review (Opus):** no must-fix items. Left as is: duplicating then trimming each half logs cut words in Pace; a
+  selection that includes a Prologue or Epilogue can put a copy out of place; in an anthology the copies can land off
+  screen; in Read only the selection clears with no message.
+- **Verified:** `npm test` 1102, typecheck, production build, and browser runs on sample data.
+- **Not tested:** real Google Drive, Android opening a project with copies, Safari, Firefox, a real phone, duplicating
+  inside a series.

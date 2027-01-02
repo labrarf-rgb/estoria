@@ -194,6 +194,7 @@ function SelectionBar({ ids, sections, clear }: { ids: string[]; sections: strin
   const doc = useStore((s) => s.doc);
   const movePieces = useStore((s) => s.movePieces);
   const deleteChapters = useStore((s) => s.deleteChapters);
+  const duplicateChapters = useStore((s) => s.duplicateChapters);
   const askConfirm = useStore((s) => s.askConfirm);
   const [open, setOpen] = useState(false);
   const btn = useRef<HTMLButtonElement>(null);
@@ -237,6 +238,15 @@ function SelectionBar({ ids, sections, clear }: { ids: string[]; sections: strin
           </button>
         </div>
       </Popover>
+      <button
+        onClick={() => {
+          duplicateChapters(ids);
+          clear();
+        }}
+        className={`${btnCls} text-ink`}
+      >
+        Duplicate
+      </button>
       <button
         onClick={() => {
           if (n >= doc.chapters.length) {
